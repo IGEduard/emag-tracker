@@ -535,6 +535,10 @@ const GOOD = {
   psu: ['Corsair', 'Seasonic', 'be quiet!', 'Cooler Master', 'Thermaltake', 'DeepCool', 'MSI', 'ASUS', 'Gigabyte', 'FSP', 'Chieftec', 'Enermax', 'NZXT', 'Antec', 'Endorfy', 'Montech', 'SilverStone', 'Super Flower', 'XPG', 'Sharkoon', 'Zalman'],
   cooler: ['Arctic', 'Thermalright', 'DeepCool', 'Noctua', 'be quiet!', 'Cooler Master', 'Endorfy', 'ID-Cooling', 'Corsair', 'Zalman', 'Thermaltake', 'Montech'],
 };
+const GOLD_PSU_FROM = 9000;   // de la ce buget sursa trebuie să fie cel puțin 80+ Gold
+const GOLD = /Gold|Platinum|Titanium/;
+const NEW_SOCKETS = ['AM5', 'LGA1851'];   // platforme actuale: la performanță apropiată sunt preferate celor vechi
+const NEW_SOCKET_BONUS = 3;
 const DDR5_FROM = 14000;   // de la ce buget exemplele cer obligatoriu memorie DDR5
 const ENTRY_CHIPSET = /^(A320|A520|A620|H410|H510|H610|H810)$/;
 const JUNK = /resigilat|refurbished|second[\s-]?hand|reconditionat|laptop|server|\bECC\b|RDIMM|registered|\bset\b|\bkit placa/i;
@@ -609,11 +613,11 @@ function makeExample(platform, budget) {
       if (cpu.score < 40 + 0.4 * gpu.score) continue;               // procesor prea slab pentru placa video
       if (cpu.score > 50 + 0.85 * gpu.score) continue;              // procesor mult prea scump pentru placa video
       const need = power({ cpu: cpu.p, gpu: gpu.p }).rec;
-      const psu = psus.find(x => x.a.watts >= need);
+      const psu = psus.find(x => x.a.watts >= need && (budget < GOLD_PSU_FROM || GOLD.test(x.a.cert)));
       if (!psu) continue;
       const total = base.cost + ssd.price + cpu.price + gpu.price + psu.price;
       // placa video contează cel mai mult în jocuri; procesorul doar departajează
-      const cand = { total, score: gpu.score + cpu.score * 0.25, parts: { cpu, cooler: base.cooler, motherboard: base.motherboard, ram: base.ram, storage: ssd, gpu, case: base.case, psu } };
+      const cand = { total, score: gpu.score + cpu.score * 0.25 + (NEW_SOCKETS.includes(cpu.a.socket) ? NEW_SOCKET_BONUS : 0), parts: { cpu, cooler: base.cooler, motherboard: base.motherboard, ram: base.ram, storage: ssd, gpu, case: base.case, psu } };
       if (!cheapest || total < cheapest.total) cheapest = cand;
       if (total <= budget && (!pick || cand.score > pick.score || (cand.score === pick.score && total < pick.total))) pick = cand;
     }
@@ -631,7 +635,6 @@ function makeExample(platform, budget) {
       pick.total += delta;
     };
     const withBoard = mb => (fits(mb, P.case) ? { motherboard: mb } : { motherboard: mb, case: cases.find(c => c.price >= caseFloor && fits(mb, c)) });
-    const gold = /Gold|Platinum|Titanium/;
     const need = power({ cpu: P.cpu.p, gpu: P.gpu.p }).rec;
     [
       () => {                                                     // 1. platformă DDR5
@@ -646,7 +649,7 @@ function makeExample(platform, budget) {
         if (mb) swap(withBoard(mb));
       },
       () => { if (P.storage.a.gb < 960) swap({ storage: ssds.find(x => x.a.gb >= 960) }); },                     // 4. SSD de 1 TB
-      () => { if (!gold.test(P.psu.a.cert)) swap({ psu: psus.find(x => x.a.watts >= need && gold.test(x.a.cert)) }); },   // 5. sursă Gold
+      () => { if (!GOLD.test(P.psu.a.cert)) swap({ psu: psus.find(x => x.a.watts >= need && GOLD.test(x.a.cert)) }); },   // 5. sursă Gold
       () => { if (P.cooler.price < 180) swap({ cooler: coolers.find(c => c.price >= 180 && c.a.sockets?.includes(socket)) }); },   // 6. cooler mai bun
       () => { if (big && P.storage.a.gb < 1900) swap({ storage: ssds.find(x => x.a.gb >= 1900) }); },            // 7. SSD de 2 TB
       () => { if (P.case.price < 350) swap({ case: cases.find(c => c.price >= 350 && fits(P.motherboard, c)) }); },   // 8. carcasă mai bună
