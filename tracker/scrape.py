@@ -379,8 +379,15 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
         m = re.search(r"\b([ABHXZQW]\d{3})[A-Z]{0,2}\b", name.upper())
         if m:
             a["chipset"] = m.group(1)
-        if re.search(r"wi-?fi|\bAX\b|\bAC\b", name, re.I):
+        # Wi-Fi: True = scris in titlu sau standardul apare in specificatii (802.11, Wi-Fi 6/7, modul Wi-Fi);
+        # False = specificatiile exista si nu il pomenesc deloc; lipsa = neclar (doar slot M.2 pentru modul
+        # Wi-Fi sau mufe de antena, ori nu avem inca specificatiile)
+        spec_text = " ".join(map(str, s.values()))
+        if re.search(r"wi-?fi|wireless|\bAX\b|\bAC\b|\bWF\d", name, re.I) or \
+                re.search(r"802\.11|wi-?fi\s?[4-7]|wi-?fi module", spec_text, re.I):
             a["wifi"] = True
+        elif s and not re.search(r"wi-?fi|wireless|wlan|anten", spec_text, re.I):
+            a["wifi"] = False
     elif category == "ram":
         ddr = re.findall(r"DDR\s?([2345])", (s.get("Tip memorie", "") + " " + name).upper()) \
             or re.findall(r"\bPC([2345])L?-?\d", name.upper())

@@ -37,7 +37,7 @@ const BRAND = F('brand', 'Marcă', v => v, false);
 const FACETS = {
   cpu: [BRAND, F('socket', 'Socket'), F('series', 'Serie'), F('cores', 'Nuclee', v => v + ' nuclee')],
   motherboard: [BRAND, F('socket', 'Socket'), F('chipset', 'Chipset'), F('ddr', 'Tip memorie', v => 'DDR' + v),
-    F('form', 'Format'), F('wifi', 'Wi-Fi', () => 'Wi-Fi')],
+    F('form', 'Format'), F('wifi', 'Wi-Fi')],
   ram: [BRAND, F('ddr', 'Tip', v => 'DDR' + v), F('gb', 'Capacitate totală', v => v + ' GB'),
     F('mhz', 'Frecvență', v => v + ' MHz'), F('kit', 'Kit')],
   gpu: [F('maker', 'Chipset', v => v, false), F('model', 'Model'), F('gb', 'Memorie', v => v + ' GB'), BRAND],
@@ -74,6 +74,7 @@ function sellerTag(p) {
   return out;
 }
 const vals = (p, f) => {
+  if (f.key === 'wifi') return [p.attrs?.wifi === true ? 'cu Wi-Fi' : p.attrs?.wifi === false ? 'fără Wi-Fi' : 'Wi-Fi neconfirmat'];
   const a = f.key === 'seller' ? sellerOf(p) : p.attrs?.[f.key];
   if (a == null || a === false) return [];
   return Array.isArray(a) ? a : [a];
@@ -81,7 +82,8 @@ const vals = (p, f) => {
 const chips = (p, cat) => (FACETS[cat] || []).filter(f => f.chip).map(f => {
   let v = vals(p, f);
   if (f.key === 'sockets') v = v.filter(modern);
-  return v.length ? `<span class="chip">${esc(v.map(f.fmt).join(' / '))}</span>` : '';
+  const cls = f.key === 'wifi' ? (v[0] === 'cu Wi-Fi' ? ' yes' : v[0] === 'fără Wi-Fi' ? ' no' : ' unsure') : '';
+  return v.length ? `<span class="chip${cls}">${esc(v.map(f.fmt).join(' / '))}</span>` : '';
 }).join('');
 
 /* --------------------------------------------------------------------- stare */

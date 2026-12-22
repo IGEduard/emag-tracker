@@ -91,6 +91,9 @@ input[type=checkbox] { width: 16px; height: 16px; padding: 0; margin: 0; flex: n
 .chip { display: inline-block; font-size: var(--fs-xs); padding: 1px 7px; border-radius: var(--radius-pill); background: var(--chip);
   color: var(--muted); margin: 3px var(--s1) 0 0; }
 .chip.cat { color: var(--text); font-weight: 600; }
+.chip.yes { color: var(--good); font-weight: 600; }
+.chip.no { color: var(--text); }
+.chip.unsure { font-style: italic; }
 .seller { font-size: var(--fs-xs); color: var(--muted); margin-left: var(--s1); white-space: nowrap; }
 .seller.emag { color: var(--good); font-weight: 600; }
 .seller.noemag { color: var(--warn); }
