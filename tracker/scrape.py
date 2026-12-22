@@ -1,0 +1,484 @@
+"""Tracker de preturi eMAG.
+
+Citeste cautarile din config.json, descarca paginile de listare, tine istoricul
+preturilor in data/<id>.json si extrage atributele de compatibilitate
+(socket, DDR, format, putere...) din titlu + specificatiile produsului.
+
+Foloseste doar biblioteca standard. Rulare:  python tracker/scrape.py
+"""
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
+RO_TZ = timezone(timedelta(hours=2))
+
+
+class Blocked(Exception):
+    """eMAG a refuzat cererea (403 / captcha). Nu incercam sa ocolim."""
+
+
+# --------------------------------------------------------------------------- HTTP
+
+def fetch(url: str) -> str:
+    req = urllib.request.Request(
+        url, headers={"User-Agent": UA, "Accept-Language": "ro-RO,ro;q=0.9"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=40) as resp:
+            return resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429, 511):
+            raise Blocked(f"HTTP {e.code} la {url}") from e
+        raise
+
+
+# ------------------------------------------------------------------------ listare
+
+def page_url(url: str, page: int) -> str:
+    parts = urlsplit(url)
+    path = re.sub(r"/p\d+/c$", "/c", parts.path.rstrip("/"))
+    if not path.endswith("/c"):
+        path += "/c"
+    if page > 1:
+        path = path[:-2] + f"/p{page}/c"
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def parse_price(text: str) -> float | None:
+    # "3.400<sup>,00</sup> Lei" -> 3400.00
+    t = html.unescape(re.sub(r"<[^>]+>", "", text))
+    m = re.search(r"(\d[\d.]*)(?:,(\d{2}))?", t)
+    if not m:
+        return None
+    return float(m.group(1).replace(".", "") + "." + (m.group(2) or "00"))
+
+
+def parse_listing(page: str) -> list[dict]:
+    out = []
+    for chunk in page.split('<div class="card-item ')[1:]:
+        m = re.search(r'data-product="([^"]+)"', chunk)
+        if not m:
+            continue
+        try:
+            dp = json.loads(html.unescape(m.group(1)))
+        except json.JSONDecodeError:
+            continue
+        pnk = dp.get("pnk")
+        if not pnk:
+            continue
+        price = None
+        pm = re.search(r'<p class="product-new-price[^>]*>(.*?)</p>', chunk, re.S)
+        if pm:
+            price = parse_price(pm.group(1))
+        if price is None and dp.get("price") is not None:
+            price = float(dp["price"])
+        if price is None:
+            continue
+        um = re.search(r'data-url="([^"]+)"', chunk)
+        im = re.search(r'<img[^>]+src="(https://[^"]+)"', chunk)
+        img = html.unescape(im.group(1)) if im else ""
+        img = re.sub(r"width=\d+&height=\d+", "width=200&height=200", img)
+        out.append(
+            {
+                "pnk": pnk,
+                "name": clean(dp.get("product_name", "")),
+                "price": price,
+                "url": html.unescape(um.group(1)) if um else "",
+                "img": img,
+            }
+        )
+    return out
+
+
+def clean(s: str) -> str:
+    s = s.replace("\u2122", "").replace("\u00ae", "").replace("\ufffd", "")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def scrape_search(search: dict, delay: float) -> list[dict]:
+    items: dict[str, dict] = {}
+    for n in range(1, int(search.get("max_pages", 5)) + 1):
+        url = page_url(search["url"], n)
+        page = fetch(url)
+        found = parse_listing(page)
+        if not found:
+            if n == 1 and "captcha" in page.lower():
+                raise Blocked(f"captcha / pagina fara produse la {url}")
+            break
+        new = [p for p in found if p["pnk"] not in items]
+        for p in new:
+            items[p["pnk"]] = p
+        print(f"  pagina {n}: {len(found)} produse ({len(new)} noi)")
+        if not new or f'data-page="{n + 1}"' not in page:
+            break
+        time.sleep(delay)
+    return list(items.values())
+
+
+# ----------------------------------------------------------------- specificatii
+
+def parse_specs(page: str) -> dict[str, str]:
+    specs = {}
+    for k, v in re.findall(
+        r"<tr>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>\s*</tr>", page, re.S
+    ):
+        k = clean(html.unescape(re.sub(r"<[^>]+>", " ", k)))
+        v = clean(html.unescape(re.sub(r"<[^>]+>", " ", v)))
+        if k and v and len(k) < 60 and len(v) < 300:
+            specs[k] = v
+    return specs
+
+
+def norm_sockets(text: str) -> list[str]:
+    t = text.upper()
+    found = set(re.findall(r"\bAM[45]\b", t))
+    for num in re.findall(r"(?:LGA|SOCKET|FCLGA|\b)\s*(1150|1151|1155|1156|1200|1700|1851|2011|2066)\b", t):
+        found.add("LGA" + num)
+    return sorted(found)
+
+
+CHIPSET_SOCKET = [
+    (r"\b(A320|B350|X370|B450|X470|A520|B550|X570)", "AM4"),
+    (r"\b(A620|B650|X670|B840|B850|X870)", "AM5"),
+    (r"\b(H610|B660|H670|Z690|B760|H770|Z790)", "LGA1700"),
+    (r"\b(H810|B810|B860|Q870|Z890)", "LGA1851"),
+    (r"\b(H410|B460|H470|Z490|H510|B560|H570|Z590)", "LGA1200"),
+]
+
+
+def cpu_socket_from_model(name: str) -> str | None:
+    n = name.upper()
+    m = re.search(r"RYZEN\s+(?:THREADRIPPER)?\s*\d\s+(?:PRO\s+)?(\d)\d{3}", n)
+    if m and "THREADRIPPER" not in n:
+        return "AM5" if m.group(1) in "789" else "AM4"
+    if re.search(r"CORE\s+ULTRA\s+\d\s+2\d\d", n):
+        return "LGA1851"
+    m = re.search(r"I[3579]-(\d{2})\d{3}", n)
+    if m:
+        gen = int(m.group(1))
+        if gen in (12, 13, 14):
+            return "LGA1700"
+        if gen in (10, 11):
+            return "LGA1200"
+    return None
+
+
+def first_num(text: str | None) -> float | None:
+    if not text:
+        return None
+    m = re.search(r"(\d+(?:[.,]\d+)?)", text)
+    return float(m.group(1).replace(",", ".")) if m else None
+
+
+def form_factors(text: str) -> list[str]:
+    t = text.upper().replace("MICRO ATX", "MATX").replace("MICRO-ATX", "MATX")
+    t = t.replace("MICROATX", "MATX").replace("M-ATX", "MATX").replace("ΜATX", "MATX")
+    t = t.replace("MINI ITX", "ITX").replace("MINI-ITX", "ITX")
+    t = t.replace("EXTENDED ATX", "EATX").replace("E-ATX", "EATX")
+    out = []
+    for token, label in (("EATX", "E-ATX"), ("MATX", "mATX"), ("ITX", "ITX")):
+        if re.search(rf"\b{token}\b", t):
+            out.append(label)
+    if re.search(r"(?<![EM])\bATX\b", re.sub(r"ATX\s*3(\.\d)?", "", t)):
+        out.append("ATX")
+    return out
+
+
+def gpu_model(name: str) -> str | None:
+    m = re.search(
+        r"\b(RTX|GTX|RX|ARC)\s*([AB])?\s?(\d{3,4})(\s*TI)?(\s*SUPER)?(\s*XTX|\s*XT)?",
+        name,
+        re.I,
+    )
+    if not m:
+        return None
+    fam = m.group(1).upper()
+    fam = "Arc" if fam == "ARC" else fam
+    model = f"{fam} {(m.group(2) or '').upper()}{m.group(3)}"
+    if m.group(4):
+        model += " Ti"
+    if m.group(5):
+        model += " SUPER"
+    if m.group(6):
+        model += " " + m.group(6).strip().upper()
+    return model
+
+
+def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict:
+    """Atribute normalizate folosite de verificarea de compatibilitate."""
+    a: dict = {}
+    s = specs or {}
+    both = name + " " + " ".join(f"{k} {v}" for k, v in s.items())
+    if category == "cpu":
+        if re.match(r"\s*(set|kit|pachet)\b", name, re.I) or "placa de baza" in name.lower():
+            a["bundle"] = True
+        socks = norm_sockets(s.get("Socket", "")) or norm_sockets(name)
+        sock = socks[0] if socks else cpu_socket_from_model(name)
+        if sock:
+            a["socket"] = sock
+        tdp = first_num(s.get("Putere termica (W)"))
+        if tdp:
+            a["tdp"] = int(tdp)
+        n = name.upper()
+        if "FARA VIDEO" in n or re.search(r"I[3579]-\d{4,5}K?F\b", n):
+            a["igpu"] = False
+        else:
+            m = re.search(r"RYZEN\s+\d\s+([1-5]\d{3})([A-Z0-9]*)", n)
+            if m and "G" not in m.group(2):
+                a["igpu"] = False
+    elif category == "motherboard":
+        socks = norm_sockets(s.get("Socket", "")) or norm_sockets(name)
+        sock = socks[0] if socks else None
+        if not sock:
+            for rx, val in CHIPSET_SOCKET:
+                if re.search(rx, name.upper()):
+                    sock = val
+                    break
+        if sock:
+            a["socket"] = sock
+        ddr = re.findall(r"DDR\s?([345])", name.upper()) or re.findall(
+            r"DDR\s?([345])", " ".join(v for k, v in s.items() if "memorie" in k.lower()).upper()
+        )
+        if ddr:
+            a["ddr"] = int(ddr[0])
+        elif sock in ("AM5", "LGA1851"):
+            a["ddr"] = 5
+        elif sock in ("AM4", "LGA1200"):
+            a["ddr"] = 4
+        ff = form_factors(s.get("Format", "")) or form_factors(name)
+        if ff:
+            a["form"] = ff[0]
+    elif category == "ram":
+        ddr = re.findall(r"DDR\s?([345])", (s.get("Tip memorie", "") + " " + name).upper())
+        if ddr:
+            a["ddr"] = int(ddr[0])
+        cap = re.search(r"(\d+)\s*GB", name, re.I)
+        if cap:
+            a["gb"] = int(cap.group(1))
+        if re.search(r"SO-?DIMM|laptop|notebook", both, re.I):
+            a["sodimm"] = True
+    elif category == "gpu":
+        model = gpu_model(name) or gpu_model(s.get("Procesor Video", ""))
+        if model:
+            a["model"] = model
+        mem = re.search(r"(\d+)\s*GB", name, re.I)
+        if mem:
+            a["gb"] = int(mem.group(1))
+        for k, v in s.items():
+            kl = k.lower()
+            if "sursa" in kl and "recomand" in kl:
+                w = first_num(v)
+                if w:
+                    a["psu_rec"] = int(w)
+            if kl.startswith("lungime") or "dimensiuni" in kl:
+                nums = [float(x.replace(",", ".")) for x in re.findall(r"\d+(?:[.,]\d+)?", v)]
+                nums = [x for x in nums if 120 <= x <= 420]
+                if nums:
+                    a["length"] = int(max(nums))
+    elif category == "psu":
+        w = first_num(s.get("Putere sursa (W)"))
+        if not w:
+            m = re.search(r"(\d{3,4})\s*W(?:att)?\b", name, re.I)
+            w = float(m.group(1)) if m else None
+        if w:
+            a["watts"] = int(w)
+        ff = form_factors(s.get("Format", ""))
+        if "SFX" in (s.get("Format", "") + name).upper():
+            a["form"] = "SFX"
+        elif ff:
+            a["form"] = ff[-1]
+    elif category == "case":
+        ff = form_factors(s.get("Format", "") + " " + name)
+        if ff:
+            a["forms"] = ff
+        for k, v in s.items():
+            kl = k.lower()
+            if "placa video" in kl and ("lungime" in kl or "maxim" in kl):
+                w = first_num(v)
+                if w and 150 <= w <= 600:
+                    a["gpu_max"] = int(w)
+        if "cu sursa" in name.lower():
+            a["has_psu"] = True
+    elif category == "cooler":
+        socks = norm_sockets(s.get("Socket", ""))
+        if socks:
+            a["sockets"] = socks
+        if re.search(r"lichid|AIO", both, re.I):
+            a["liquid"] = True
+    elif category == "storage":
+        t = (s.get("Interfata", "") + " " + s.get("Form Factor", "") + " " + name).upper()
+        if "NVME" in t or "PCIE" in t or "PCI EXPRESS" in t or "PCI-E" in t:
+            a["iface"] = "NVMe"
+        elif "SATA" in t:
+            a["iface"] = "SATA"
+        if "M.2" in t or "M2 " in t:
+            a["m2"] = True
+    return a
+
+
+# ----------------------------------------------------------------------- stocare
+
+def load(path: Path) -> dict:
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return {}
+
+
+def dump(path: Path, doc: dict) -> None:
+    """Un produs pe linie, ca diff-urile din git sa fie lizibile."""
+    products = doc.get("products", {})
+    head = {k: v for k, v in doc.items() if k != "products"}
+    lines = [json.dumps(head, ensure_ascii=False)[:-1] + ', "products": {']
+    keys = sorted(products)
+    for i, k in enumerate(keys):
+        comma = "," if i < len(keys) - 1 else ""
+        lines.append(
+            f" {json.dumps(k)}: "
+            + json.dumps(products[k], ensure_ascii=False, separators=(",", ":"))
+            + comma
+        )
+    lines.append("}}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
+def update_history(doc: dict, items: list[dict], today: str) -> tuple[int, int]:
+    products = doc.setdefault("products", {})
+    changed = added = 0
+    seen = set()
+    for it in items:
+        seen.add(it["pnk"])
+        p = products.get(it["pnk"])
+        if p is None:
+            p = products[it["pnk"]] = {"first_seen": today, "history": []}
+            added += 1
+        p.update(name=it["name"], url=it["url"], img=it["img"], last_seen=today, listed=True)
+        hist = p["history"]
+        if not hist or hist[-1][1] != it["price"]:
+            if hist and hist[-1][0] == today:
+                hist[-1][1] = it["price"]
+                if len(hist) > 1 and hist[-2][1] == it["price"]:
+                    hist.pop()
+            else:
+                hist.append([today, it["price"]])
+                if len(hist) > 1:
+                    changed += 1
+    for pnk, p in products.items():
+        if pnk not in seen:
+            p["listed"] = False
+    return added, changed
+
+
+# --------------------------------------------------------------------------- main
+
+def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        except Exception:
+            pass
+    ap = argparse.ArgumentParser(description="Tracker de preturi eMAG")
+    ap.add_argument("--only", help="ruleaza doar cautarea cu acest id")
+    ap.add_argument("--specs", type=int, help="cate pagini de specificatii sa descarce per cautare (implicit din config)")
+    ap.add_argument("--no-listing", action="store_true", help="nu reciti listarile, doar specificatii")
+    args = ap.parse_args()
+
+    cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    delay = float(cfg.get("delay_seconds", 2))
+    spec_budget = args.specs if args.specs is not None else int(cfg.get("max_spec_fetches_per_search", 40))
+    now = datetime.now(RO_TZ)
+    today = now.strftime("%Y-%m-%d")
+    DATA.mkdir(exist_ok=True)
+
+    index = []
+    failed = 0
+    blocked = False
+    for s in cfg["searches"]:
+        path = DATA / f"{s['id']}.json"
+        doc = load(path)
+        doc.update(id=s["id"], name=s["name"], category=s.get("category"), url=s["url"])
+        run = not args.only or args.only == s["id"]
+        if run and not args.no_listing and not blocked:
+            print(f"[{s['id']}] {s['name']}")
+            try:
+                items = scrape_search(s, delay)
+                if not items:
+                    raise RuntimeError("niciun produs gasit")
+                added, changed = update_history(doc, items, today)
+                doc["updated"] = now.strftime("%Y-%m-%d %H:%M")
+                print(f"  total {len(items)} | noi {added} | pret schimbat {changed}")
+            except Blocked as e:
+                print(f"  BLOCAT: {e}", file=sys.stderr)
+                blocked = True
+                failed += 1
+            except Exception as e:  # o cautare stricata nu le opreste pe celelalte
+                print(f"  EROARE: {e}", file=sys.stderr)
+                failed += 1
+            time.sleep(delay)
+
+        # specificatii pentru produsele noi (o singura data per produs)
+        cat = s.get("category")
+        if run and cat and not blocked:
+            todo = [
+                p for p in doc.get("products", {}).values()
+                if p.get("listed") and "specs_ok" not in p and p.get("url")
+            ]
+            for p in todo[:spec_budget]:
+                try:
+                    p["attrs"] = derive_attrs(cat, p["name"], parse_specs(fetch(p["url"])))
+                    p["specs_ok"] = 1
+                except Blocked as e:
+                    print(f"  BLOCAT la specificatii: {e}", file=sys.stderr)
+                    blocked = True
+                    break
+                except Exception as e:
+                    print(f"  specificatii esuate pentru {p['name'][:50]}: {e}", file=sys.stderr)
+                    p["specs_ok"] = 0
+                time.sleep(delay)
+            if todo:
+                print(f"  specificatii: {sum(1 for p in todo if 'specs_ok' in p)}/{len(todo)} descarcate")
+        for p in doc.get("products", {}).values():
+            if cat and not p.get("specs_ok"):
+                p["attrs"] = derive_attrs(cat, p["name"], {})
+
+        if doc.get("products"):
+            dump(path, doc)
+            index.append(
+                {
+                    "id": s["id"],
+                    "name": s["name"],
+                    "category": s.get("category"),
+                    "url": s["url"],
+                    "updated": doc.get("updated"),
+                    "count": sum(1 for p in doc["products"].values() if p.get("listed")),
+                }
+            )
+
+    (DATA / "index.json").write_text(
+        json.dumps({"generated": now.strftime("%Y-%m-%d %H:%M"), "searches": index},
+                   ensure_ascii=False, indent=1) + "\n",
+        encoding="utf-8",
+    )
+    if blocked:
+        print("eMAG a blocat cererile de pe aceasta adresa. Datele existente au ramas neschimbate.", file=sys.stderr)
+        return 2
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

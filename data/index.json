@@ -1,0 +1,69 @@
+{
+ "generated": "2026-12-22 13:49",
+ "searches": [
+  {
+   "id": "gpu-nvidia-16gb",
+   "name": "Plăci video nVidia 16 GB (în stoc)",
+   "category": "gpu",
+   "url": "https://www.emag.ro/search/placi_video/stoc/filter/chipset-f61,nvidia-v2/capacitate-f9940,16-gb-v-8935526/placi_video/sort-priceasc/c",
+   "updated": "2026-12-22 13:43",
+   "count": 89
+  },
+  {
+   "id": "procesoare",
+   "name": "Procesoare",
+   "category": "cpu",
+   "url": "https://www.emag.ro/procesoare/stoc/c",
+   "updated": "2026-12-22 13:43",
+   "count": 148
+  },
+  {
+   "id": "placi-de-baza",
+   "name": "Plăci de bază",
+   "category": "motherboard",
+   "url": "https://www.emag.ro/placi_baza/stoc/c",
+   "updated": "2026-12-22 13:43",
+   "count": 151
+  },
+  {
+   "id": "memorii",
+   "name": "Memorii RAM",
+   "category": "ram",
+   "url": "https://www.emag.ro/memorii/stoc/c",
+   "updated": "2026-12-22 13:43",
+   "count": 164
+  },
+  {
+   "id": "ssd",
+   "name": "SSD-uri",
+   "category": "storage",
+   "url": "https://www.emag.ro/solid-state_drive_ssd_/stoc/c",
+   "updated": "2026-12-22 13:43",
+   "count": 149
+  },
+  {
+   "id": "surse",
+   "name": "Surse",
+   "category": "psu",
+   "url": "https://www.emag.ro/surse-pc/stoc/c",
+   "updated": "2026-12-22 13:43",
+   "count": 180
+  },
+  {
+   "id": "carcase",
+   "name": "Carcase",
+   "category": "case",
+   "url": "https://www.emag.ro/carcase/stoc/c",
+   "updated": "2026-12-22 13:43",
+   "count": 148
+  },
+  {
+   "id": "coolere",
+   "name": "Coolere procesor",
+   "category": "cooler",
+   "url": "https://www.emag.ro/coolere_procesor/stoc/c",
+   "updated": "2026-12-22 13:43",
+   "count": 160
+  }
+ ]
+}
