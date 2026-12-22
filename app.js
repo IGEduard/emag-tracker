@@ -324,6 +324,7 @@ function restoreBuild() {
 /* --------------------------------------------------------------------- init */
 
 async function init() {
+  if (location.protocol === 'file:') throw new Error('Pagina nu poate citi datele dacă e deschisă direct din fișier. Pornește-o cu dublu-click pe start.cmd (se deschide la http://localhost:8765).');
   const r = await fetch('data/index.json', { cache: 'no-cache' });
   if (!r.ok) throw new Error('Nu există încă date. Rulează: python tracker/scrape.py');
   state.index = await r.json();

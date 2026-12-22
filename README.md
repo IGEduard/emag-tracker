@@ -46,6 +46,8 @@ python -m http.server 8765
 
 Apoi deschide http://localhost:8765.
 
+Mai simplu, pe Windows: dublu-click pe `start.cmd`. Deschis direct din fișier (`index.html`), browserul nu lasă pagina să citească datele.
+
 Istoricul se construiește din momentul primei rulări – eMAG nu publică prețurile din trecut.
 
 ## Actualizare automată
