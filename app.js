@@ -698,6 +698,56 @@ function renderExamples() {
     de la mărci cunoscute. Sunt puncte de plecare – apasă „Pune în build” și schimbă ce vrei.</p>${cards}`;
 }
 
+/* --------------------------------------------------------------- recomandări */
+// Lista vine din recommendations.json (modele recomandate în ghiduri publice, cu surse). Aici doar se caută
+// fiecare model printre produsele urmărite și se arată cea mai ieftină ofertă și cea mai ieftină ofertă eMAG.
+
+let recs = null;
+function recOffers(cat, pick) {
+  let res, not;
+  try { res = pick.match.map(m => new RegExp(m, 'i')); not = pick.not ? new RegExp(pick.not, 'i') : null; } catch { return []; }
+  return Object.entries(G[cat]?.items || {})
+    .filter(([, p]) => p.listed && !JUNK.test(p.name) && p.attrs?.kind !== 'Accesoriu' && res.every(r => r.test(p.name)) && !(not && not.test(p.name)))
+    .map(([pnk, p]) => ({ pnk, p }));
+}
+function recOfferRow(cat, o, price, tag) {
+  return `<div class="rec-offer"><a href="${esc(safeUrl(o.p.url))}" target="_blank" rel="noopener">${esc(o.p.name)}</a>
+    <span class="num">${esc(lei(price))}</span>${tag}
+    <button data-act="add" data-cat="${cat}" data-pnk="${esc(o.pnk)}">${inBuild(cat, o.pnk) ? 'în build ✓' : '+ build'}</button></div>`;
+}
+async function renderRecs() {
+  current = null;
+  if (!recs) {
+    $('#view').innerHTML = '<p class="summary">Se încarcă recomandările…</p>';
+    try { recs = await fetch('recommendations.json', { cache: 'no-cache' }).then(r => { if (!r.ok) throw 0; return r.json(); }); }
+    catch { $('#view').innerHTML = '<p class="summary">Nu am putut încărca recommendations.json.</p>'; return; }
+    if (!location.hash.startsWith('#/recomandari')) return;
+  }
+  const cards = CATS.filter(([k]) => recs.cats?.[k]).map(([k, , many]) => {
+    const c = recs.cats[k];
+    const picks = (c.picks || []).map(pick => {
+      const offers = recOffers(k, pick);
+      const cheapest = offers.slice().sort((a, b) => a.p.history.at(-1)[1] - b.p.history.at(-1)[1])[0];
+      const emag = offers.filter(o => hasEmag(o.p)).sort((a, b) => emagPrice(a.p) - emagPrice(b.p))[0];
+      let rows = '<div class="muted">Nu apare acum în produsele citite de pe eMAG.</div>';
+      if (cheapest) {
+        const cp = cheapest.p.history.at(-1)[1];
+        const sameAsEmag = emag && emag.pnk === cheapest.pnk && emagPrice(emag.p) === cp;
+        rows = sameAsEmag ? recOfferRow(k, emag, cp, '<span class="seller emag">vândut de eMAG</span>')
+          : recOfferRow(k, cheapest, cp, `<span class="seller">${esc(sellerOf(cheapest.p) ? 'vândut de ' + sellerOf(cheapest.p) : 'cel mai ieftin')}</span>`)
+            + (emag ? recOfferRow(k, emag, emagPrice(emag.p), '<span class="seller emag">vândut de eMAG</span>') : '<div class="muted">Fără ofertă eMAG acum.</div>');
+        rows += `<div class="muted">${offers.length} ${offers.length === 1 ? 'ofertă' : 'oferte'} pentru acest model</div>`;
+      }
+      return `<div class="rec"><div class="rec-head"><b>${esc(pick.label)}</b><span class="badge">${esc(pick.tier || '')}</span></div>
+        <div class="rec-why">${esc(pick.why || '')}</div>${rows}</div>`;
+    }).join('');
+    const src = (c.sources || []).map(x => `<a href="${esc(/^https:\/\//.test(x.url || '') ? x.url : '')}" target="_blank" rel="noopener noreferrer">${esc(x.name)}</a>`).join(' · ');
+    return `<div class="card"><h2>${esc(many)}</h2>${picks}<div class="rec-src muted">Surse: ${src}</div></div>`;
+  }).join('');
+  $('#view').innerHTML = `<p class="summary">${esc(recs.note || '')} Actualizate la ${esc(recs.updated || '?')}.
+    Verificările de compatibilitate nu se aplică aici – după ce adaugi o piesă, uită-te la pagina Build PC.</p><div class="rec-grid">${cards}</div>`;
+}
+
 /* ---------------------------------------------------------- rutare și evenimente */
 
 const go = hash => { if (location.hash === hash) route(); else location.hash = hash; };
@@ -725,6 +775,7 @@ function route() {
   else if (page === 'preturi') renderPrices(decodeURIComponent(arg || ''));
   else if (page === 'favorite') renderFavs();
   else if (page === 'exemple') renderExamples();
+  else if (page === 'recomandari') renderRecs();
   else renderBuild();
 }
 
@@ -750,7 +801,7 @@ function onClick(e) {
   const btn = e.target.closest('[data-act]');
   const act = btn?.dataset.act;
   const row = e.target.closest('tr.row');
-  const pnk = row?.dataset.pnk;
+  const pnk = row?.dataset.pnk || btn?.dataset.pnk;
   if (act === 'remove') {
     build[btn.dataset.slot] = (build[btn.dataset.slot] || []).filter(e => e.pnk !== btn.dataset.pnk);
     saveBuild(); renderBuild();

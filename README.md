@@ -21,6 +21,9 @@ istoricul lor. Are și un configurator de PC care verifică dacă piesele alese 
 - **Exemple** – build-uri generate automat doar din produse vândute de eMAG, la prețurile curente (AMD + AMD și Intel + nVidia la 5.000,
   10.000 și 15.000 lei), care se pot pune în build cu un click. Bugetele, scorurile și mărcile acceptate
   sunt în tabelele din secțiunea „build-uri exemplu” din `app.js`.
+- **Recomandări** – modele recomandate în ghiduri publice (Tom's Hardware, PC Gamer, Hardware Busters etc.),
+  pe categorii, cu cea mai ieftină ofertă și oferta eMAG din datele citite. Lista e în `recommendations.json`
+  (model, expresii de căutat în nume, motiv, surse) și se editează de mână.
 - **Favorite** – apeși ★ pe orice produs și îl găsești în pagina Favorite; „doar favorite" merge și ca filtru.
   Favoritele, build-ul și filtrele se țin minte în browserul în care le-ai setat.
   Butoanele „Exportă datele” / „Importă” din josul paginii le mută între browsere sau dispozitive.

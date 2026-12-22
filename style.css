@@ -179,6 +179,16 @@ tr.addmore td { padding-top: 0; }
 .ex td.cat { font-weight: 700; white-space: nowrap; }
 .check.inline { display: inline-flex; margin: 0 0 0 var(--s3); color: var(--text); }
 
+/* ----------------------------------------------------------- recomandări */
+.rec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); align-items: start; }
+.rec { padding: var(--s3) 0; border-top: 1px solid var(--line); font-size: var(--fs-sm); }
+.rec-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--s1); font-size: var(--fs); }
+.rec-why { color: var(--muted); margin: var(--s1) 0 var(--s2); }
+.rec-offer { display: flex; align-items: center; gap: var(--s2); margin: var(--s1) 0; }
+.rec-offer a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-offer .num { font-weight: 700; white-space: nowrap; }
+.rec-src { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--line); font-size: var(--fs-xs); }
+
 /* ---------------------------------------------------------------- grafice */
 svg.spark { display: block; }
 svg .line { fill: none; stroke: var(--accent); stroke-width: 1.6; }
@@ -197,7 +207,7 @@ tr.detail td { background: var(--bg); }
 
 /* ------------------------------------------------------- ecrane înguste */
 @media (max-width: 900px) {
-  .build-grid, .detail-grid, .list-grid, .ex-grid { grid-template-columns: 1fr; }
+  .build-grid, .detail-grid, .list-grid, .ex-grid, .rec-grid { grid-template-columns: 1fr; }
   .filters, .build-grid aside { position: static; max-height: none; }
   main, footer { padding-left: var(--s3); padding-right: var(--s3); }
 }
