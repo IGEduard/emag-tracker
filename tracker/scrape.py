@@ -331,7 +331,8 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
         if re.search(r"wi-?fi|\bAX\b|\bAC\b", name, re.I):
             a["wifi"] = True
     elif category == "ram":
-        ddr = re.findall(r"DDR\s?([345])", (s.get("Tip memorie", "") + " " + name).upper())
+        ddr = re.findall(r"DDR\s?([2345])", (s.get("Tip memorie", "") + " " + name).upper()) \
+            or re.findall(r"\bPC([2345])L?-?\d", name.upper())
         if ddr:
             a["ddr"] = int(ddr[0])
         gbs = [int(x) for x in re.findall(r"(\d+)\s*GB", name, re.I)]

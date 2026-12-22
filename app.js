@@ -29,6 +29,7 @@ const CATS = [
 // multi = poți pune mai multe bucăți / produse diferite; optional = nu intră la "build complet"
 const CAT = Object.fromEntries(CATS.map(([k, one, many, o]) => [k, { one, many, ...(o || {}) }]));
 
+const low = s => s[0].toLowerCase() + s.slice(1);   // „Memorie RAM” -> „memorie RAM”
 const gbFmt = v => (v >= 1000 ? (v / 1000) + ' TB' : v + ' GB');
 const modern = v => /AM[45]|LGA1(700|851)/.test(v);
 const F = (key, label, fmt = v => v, chip = true) => ({ key, label, fmt, chip });
@@ -272,7 +273,7 @@ function renderBuild() {
     const label = `${one}${c.optional ? '<span class="sub">opțional</span>' : ''}`;
     if (!list.length) {
       return `<tr><td class="cat">${label}</td><td colspan="3">` +
-        (has ? `<a class="btn${c.optional ? '' : ' primary'}" href="#/alege/${k}">+ Alege ${one.toLowerCase()}</a>` : '<span class="muted">nicio căutare urmărită pentru categoria asta</span>') +
+        (has ? `<a class="btn${c.optional ? '' : ' primary'}" href="#/alege/${k}">+ Alege ${low(one)}</a>` : '<span class="muted">nicio căutare urmărită pentru categoria asta</span>') +
         '</td><td></td></tr>';
     }
     let html = list.map(({ pnk, q, p }, i) => {
@@ -288,7 +289,7 @@ function renderBuild() {
         <td class="num">${esc(lei(s.min))}<span class="sub">minim, ${dfmt(s.minDate)}</span></td>
         <td class="num nowrap">${qty} <button data-act="remove" data-slot="${k}" data-pnk="${esc(pnk)}" title="Scoate din build">✕</button></td></tr>`;
     }).join('');
-    if (c.multi) html += `<tr class="addmore"><td></td><td colspan="4"><a class="btn" href="#/alege/${k}">+ Mai adaugă ${one.toLowerCase()}</a></td></tr>`;
+    if (c.multi) html += `<tr class="addmore"><td></td><td colspan="4"><a class="btn" href="#/alege/${k}">+ Mai adaugă ${low(one)}</a></td></tr>`;
     return html;
   }).join('');
 
@@ -326,6 +327,8 @@ function getState(id) {
   return s;
 }
 
+const FACET_SHOWN = 8;   // câte valori arată un filtru înainte de „arată toate”
+
 /** mode: 'pick' (alegi pentru build) | 'prices' | 'fav' */
 function renderList({ id, mode, title, items, cat, facets, head }) {
   const st = getState(id);
@@ -345,8 +348,9 @@ function renderList({ id, mode, title, items, cat, facets, head }) {
     entries.sort(numeric ? (a, b) => a[0] - b[0] : (a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
     const sel = new Set(st.sel[f.key] || []);
     return `<details class="facet" open><summary>${esc(f.label)}</summary><div class="facet-list">` +
-      entries.map(([v, n]) => `<label><input type="checkbox" data-facet="${esc(f.key)}" value="${esc(v)}" ${sel.has(String(v)) ? 'checked' : ''}> ` +
-        `<span>${esc(f.fmt(v))}</span><span class="cnt">${n}</span></label>`).join('') + '</div></details>';
+      entries.map(([v, n], i) => `<label class="${i >= FACET_SHOWN && !sel.has(String(v)) ? 'extra' : ''}"><input type="checkbox" data-facet="${esc(f.key)}" value="${esc(v)}" ${sel.has(String(v)) ? 'checked' : ''}> ` +
+        `<span>${esc(f.fmt(v))}</span><span class="cnt">${n}</span></label>`).join('') + '</div>' +
+      (entries.length > FACET_SHOWN ? `<button class="link" data-act="facet-more" data-n="${entries.length}">arată toate (${entries.length})</button>` : '') + '</details>';
   }).join('');
 
   $('#view').innerHTML = `${head || ''}
@@ -440,7 +444,7 @@ function renderPick(cat) {
   if (!g || !CAT[cat]) return go('#/build');
   renderList({
     id: 'pick-' + cat, mode: 'pick', cat, items: entries(g), facets: FACETS[cat] || [],
-    title: 'Alege ' + CAT[cat].one.toLowerCase(),
+    title: 'Alege ' + low(CAT[cat].one),
     head: '<div class="page-head"><a class="btn" href="#/build">← Înapoi la build</a></div>',
   });
 }
@@ -527,6 +531,10 @@ function onClick(e) {
       () => { btn.textContent = 'Link copiat'; }, () => { prompt('Copiază linkul:', buildLink()); });
   }
   else if (act === 'reset') { listState[current.id] = {}; store.set('emag-filters', listState); route(); }
+  else if (act === 'facet-more') {
+    const all = btn.closest('.facet').classList.toggle('all');
+    btn.textContent = all ? 'arată mai puține' : `arată toate (${btn.dataset.n})`;
+  }
   else if (act === 'more') { current.limit += 100; drawRows(); }
   else if (act === 'fav' && pnk) {
     favs.has(pnk) ? favs.delete(pnk) : favs.add(pnk);
