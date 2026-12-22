@@ -60,6 +60,36 @@ def page_url(url: str, page: int) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
+def emag_url(url: str) -> str | None:
+    """Aceeasi listare, filtrata la produsele care au si oferta eMAG ("Livrat de eMAG")."""
+    parts = urlsplit(url)
+    path = re.sub(r"/p\d+/c$", "/c", parts.path.rstrip("/"))
+    if "/vendor/" in path or "/seller/" in path or not path.endswith("/c"):
+        return None
+    segs = path.split("/")[:-1]                     # fara "c"
+    tail = []
+    if segs and segs[-1].startswith("sort-"):
+        tail.insert(0, segs.pop())
+    if "search" in segs and "filter" in segs and len(segs) > 1:
+        tail.insert(0, segs.pop())                  # la cautari, categoria sta dupa filtre
+    path = "/".join(segs + ["vendor", "emag"] + tail + ["c"])
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def parse_emag_offer(page: str) -> float | None:
+    """Pretul ofertei eMAG de pe pagina unui produs al carui pret afisat e al altui vanzator."""
+    marker = '"secondary_offers":'
+    i = page.find(marker)
+    if i < 0:
+        return None
+    try:
+        offers, _ = json.JSONDecoder().raw_decode(page, i + len(marker) + (page[i + len(marker)] == " "))
+    except (json.JSONDecodeError, IndexError):
+        return None
+    prices = [float(o["price"]) for o in offers if isinstance(o, dict) and o.get("vendor") == "eMAG" and o.get("price")]
+    return min(prices) if prices else None
+
+
 def parse_price(text: str) -> float | None:
     # "3.400<sup>,00</sup> Lei" -> 3400.00
     t = html.unescape(re.sub(r"<[^>]+>", "", text))
@@ -69,8 +99,28 @@ def parse_price(text: str) -> float | None:
     return float(m.group(1).replace(".", "") + "." + (m.group(2) or "00"))
 
 
+def parse_sellers(page: str) -> dict[int, str]:
+    """Vanzatorul fiecarui produs, din lista JSON inclusa in pagina (id produs -> nume)."""
+    marker = "EM.listingGlobals.items = "
+    i = page.find(marker)
+    if i < 0:
+        return {}
+    try:
+        items, _ = json.JSONDecoder().raw_decode(page, i + len(marker))
+    except json.JSONDecodeError:
+        return {}
+    out = {}
+    for it in items if isinstance(items, list) else []:
+        try:
+            out[int(it["id"])] = clean(it["offer"]["vendor"]["name"]["default"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
 def parse_listing(page: str) -> list[dict]:
     out = []
+    sellers = parse_sellers(page)
     for chunk in page.split('<div class="card-item ')[1:]:
         m = re.search(r'data-product="([^"]+)"', chunk)
         if not m:
@@ -101,6 +151,7 @@ def parse_listing(page: str) -> list[dict]:
                 "price": price,
                 "url": html.unescape(um.group(1)) if um else "",
                 "img": img,
+                "seller": sellers.get(dp.get("productid")),
             }
         )
     return out
@@ -502,6 +553,41 @@ def dump(path: Path, doc: dict) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
+def add_point(hist: list, today: str, price: float) -> bool:
+    """Adauga un punct doar cand pretul se schimba. Intoarce True daca e o schimbare fata de alta zi."""
+    if hist and hist[-1][1] == price:
+        return False
+    if hist and hist[-1][0] == today:
+        hist[-1][1] = price
+        if len(hist) > 1 and hist[-2][1] == price:
+            hist.pop()
+        return False
+    hist.append([today, price])
+    return len(hist) > 1
+
+
+def update_emag(doc: dict, emag_set: set[str], emag_prices: dict[str, float], checked: set[str], today: str) -> None:
+    """Istoric separat pentru oferta eMAG: p["emag"] = [[data, pret]], p["emag_listed"] = are oferta acum.
+
+    emag_set = produse livrate de eMAG (unele sunt vandute de altii si doar livrate de eMAG);
+    checked = produse a caror pagina a fost citita azi; fara pret gasit => nu au oferta eMAG (p["emag_no"]).
+    """
+    for pnk, p in doc.get("products", {}).items():
+        if pnk in emag_prices:
+            add_point(p.setdefault("emag", []), today, emag_prices[pnk])
+            p.pop("emag_no", None)
+            p["emag_listed"] = True
+            continue
+        if pnk in checked:
+            p["emag_no"] = today
+        # necitit azi (limita de cereri sau verificat recent): pastram ce stiam
+        keep = pnk in emag_set and pnk not in checked and "emag_no" not in p and bool(p.get("emag"))
+        if keep:
+            p["emag_listed"] = True
+        else:
+            p.pop("emag_listed", None)
+
+
 def update_history(doc: dict, items: list[dict], today: str) -> tuple[int, int]:
     products = doc.setdefault("products", {})
     changed = added = 0
@@ -513,16 +599,10 @@ def update_history(doc: dict, items: list[dict], today: str) -> tuple[int, int]:
             p = products[it["pnk"]] = {"first_seen": today, "history": []}
             added += 1
         p.update(name=it["name"], url=it["url"], img=it["img"], last_seen=today, listed=True)
-        hist = p["history"]
-        if not hist or hist[-1][1] != it["price"]:
-            if hist and hist[-1][0] == today:
-                hist[-1][1] = it["price"]
-                if len(hist) > 1 and hist[-2][1] == it["price"]:
-                    hist.pop()
-            else:
-                hist.append([today, it["price"]])
-                if len(hist) > 1:
-                    changed += 1
+        if it.get("seller"):
+            p["seller"] = it["seller"]   # cine vinde oferta afisata (pretul e al acestui vanzator)
+        if add_point(p["history"], today, it["price"]):
+            changed += 1
     for pnk, p in products.items():
         if pnk not in seen:
             p["listed"] = False
@@ -546,6 +626,7 @@ def main() -> int:
     cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
     delay = float(cfg.get("delay_seconds", 2))
     spec_budget = args.specs if args.specs is not None else int(cfg.get("max_spec_fetches_per_search", 40))
+    offer_budget = int(cfg.get("max_emag_offer_fetches_per_search", 60))
     now = datetime.now(RO_TZ)
     today = now.strftime("%Y-%m-%d")
     DATA.mkdir(exist_ok=True)
@@ -558,13 +639,58 @@ def main() -> int:
         doc = load(path)
         doc.update(id=s["id"], name=s["name"], category=s.get("category"), url=s["url"])
         run = not args.only or args.only == s["id"]
+        pending_specs: dict[str, dict] = {}
         if run and not args.no_listing and not blocked:
             print(f"[{s['id']}] {s['name']}")
             try:
                 items = scrape_search(s, delay)
                 if not items:
                     raise RuntimeError("niciun produs gasit")
+                # a doua trecere: produsele care au si oferta eMAG
+                emag_set, emag_prices, eurl = set(), {}, emag_url(s["url"])
+                if eurl:
+                    time.sleep(delay)
+                    eitems = scrape_search({**s, "url": eurl}, delay)
+                    share = sum(1 for it in eitems if it["seller"] == "eMAG") / max(1, len(eitems))
+                    if eitems and share < 0.5:
+                        print("  filtrul eMAG pare ignorat de site; sar peste preturile eMAG", file=sys.stderr)
+                    else:
+                        known = {it["pnk"] for it in items}
+                        for it in eitems:
+                            emag_set.add(it["pnk"])
+                            if it["pnk"] not in known:
+                                items.append(it)
+                        print(f"  livrate de eMAG: {len(emag_set)}")
+                for it in items:
+                    if it["seller"] == "eMAG":
+                        emag_set.add(it["pnk"])
+                        emag_prices[it["pnk"]] = it["price"]
                 added, changed = update_history(doc, items, today)
+                # pretul eMAG cand oferta afisata e a altui vanzator: din pagina produsului
+                # cele fara oferta eMAG la ultima verificare se recitesc doar o data pe saptamana
+                recent = (now - timedelta(days=7)).strftime("%Y-%m-%d")
+                prods = doc.get("products", {})
+                todo = [it for it in items if it["pnk"] in emag_set and it["pnk"] not in emag_prices
+                        and prods.get(it["pnk"], {}).get("emag_no", "") < recent]
+                checked: set[str] = set()
+                for it in todo[:offer_budget]:
+                    time.sleep(delay)
+                    try:
+                        page = fetch(it["url"])
+                    except Blocked:
+                        raise
+                    except Exception as e:
+                        print(f"  oferta eMAG necitita pentru {it['name'][:50]}: {e}", file=sys.stderr)
+                        continue
+                    checked.add(it["pnk"])
+                    price = parse_emag_offer(page)
+                    if price:
+                        emag_prices[it["pnk"]] = price
+                    if s.get("category") in SPEC_CATS:
+                        pending_specs[it["pnk"]] = parse_specs(page)   # tot am pagina, iau si specificatiile
+                if todo:
+                    print(f"  vandute de altii, verificate pentru oferta eMAG: {len(checked)} (gasite {sum(1 for it in todo if it['pnk'] in emag_prices)}, ramase {len(todo) - len(checked)})")
+                update_emag(doc, emag_set, emag_prices, checked, today)
                 doc["updated"] = now.strftime("%Y-%m-%d %H:%M")
                 print(f"  total {len(items)} | noi {added} | pret schimbat {changed}")
             except Blocked as e:
@@ -580,12 +706,14 @@ def main() -> int:
         cat = s.get("category")
         spec_path = DATA / "specs" / f"{s['id']}.json"
         cache = load(spec_path) if cat in SPEC_CATS else {}
+        fresh = {k: v for k, v in pending_specs.items() if k not in cache}
+        cache.update(fresh)
         if run and cat in SPEC_CATS and not blocked:
             todo = [
                 (pnk, p) for pnk, p in doc.get("products", {}).items()
                 if p.get("listed") and pnk not in cache and p.get("url")
             ]
-            done = 0
+            done = len(fresh)
             for pnk, p in todo[:spec_budget]:
                 try:
                     cache[pnk] = parse_specs(fetch(p["url"]))

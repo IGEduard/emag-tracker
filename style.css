@@ -91,6 +91,10 @@ input[type=checkbox] { width: 16px; height: 16px; padding: 0; margin: 0; flex: n
 .chip { display: inline-block; font-size: var(--fs-xs); padding: 1px 7px; border-radius: var(--radius-pill); background: var(--chip);
   color: var(--muted); margin: 3px var(--s1) 0 0; }
 .chip.cat { color: var(--text); font-weight: 600; }
+.seller { font-size: var(--fs-xs); color: var(--muted); margin-left: var(--s1); white-space: nowrap; }
+.seller.emag { color: var(--good); font-weight: 600; }
+.seller.noemag { color: var(--warn); }
+.toolbar .check { margin: 0; }
 .badge { display: inline-block; font-size: var(--fs-xs); font-weight: 600; padding: 1px 7px; border-radius: var(--radius-pill);
   margin-left: var(--s2); background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good); }
 .badge.off { background: var(--chip); color: var(--muted); }
@@ -162,6 +166,16 @@ tr.addmore td { padding-top: 0; }
 #issues li.ok::before { content: "✓"; color: var(--good); }
 #issues li.info::before { content: "?"; color: var(--muted); left: 5px; }
 
+/* --------------------------------------------------------------- exemple */
+.ex-budget { margin: var(--s5) 0 var(--s3); }
+.ex-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); align-items: start; }
+.ex-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s3); }
+.ex .total { font-size: 22px; }
+.ex table { margin: var(--s3) 0; }
+.ex td { padding: var(--s2) var(--s2) var(--s2) 0; font-size: var(--fs-sm); }
+.ex td.cat { font-weight: 700; white-space: nowrap; }
+.check.inline { display: inline-flex; margin: 0 0 0 var(--s3); color: var(--text); }
+
 /* ---------------------------------------------------------------- grafice */
 svg.spark { display: block; }
 svg .line { fill: none; stroke: var(--accent); stroke-width: 1.6; }
@@ -180,7 +194,7 @@ tr.detail td { background: var(--bg); }
 
 /* ------------------------------------------------------- ecrane înguste */
 @media (max-width: 900px) {
-  .build-grid, .detail-grid, .list-grid { grid-template-columns: 1fr; }
+  .build-grid, .detail-grid, .list-grid, .ex-grid { grid-template-columns: 1fr; }
   .filters, .build-grid aside { position: static; max-height: none; }
   main, footer { padding-left: var(--s3); padding-right: var(--s3); }
 }

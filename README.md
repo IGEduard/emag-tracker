@@ -14,6 +14,13 @@ istoricul lor. Are și un configurator de PC care verifică dacă piesele alese 
   socket cooler, format placă de bază ↔ carcasă, puterea sursei. Build-ul se poate trimite ca link.
 - **Prețuri** – toate produsele urmărite, pe categorii, cu aceleași filtre: preț curent, ultima schimbare,
   minim și maxim istoric, grafic de evoluție (click pe rând).
+- **Vândut de** – fiecare produs arată cine vinde oferta afișată, iar filtrul „Vândut de” (eMAG primul)
+  e disponibil în toate listele.
+- **Preț eMAG** – pe lângă cea mai ieftină ofertă, se ține separat și prețul ofertei eMAG (cu istoricul
+  ei). Comutatorul „doar oferte eMAG” folosește peste tot prețul eMAG și ascunde produsele fără ofertă eMAG.
+- **Exemple** – build-uri generate automat din prețurile curente (AMD + AMD și Intel + nVidia la 5.000,
+  10.000 și 15.000 lei), care se pot pune în build cu un click. Bugetele, scorurile și mărcile acceptate
+  sunt în tabelele din secțiunea „build-uri exemplu” din `app.js`.
 - **Favorite** – apeși ★ pe orice produs și îl găsești în pagina Favorite; „doar favorite" merge și ca filtru.
   Favoritele, build-ul și filtrele se țin minte în browserul în care le-ai setat.
   Butoanele „Exportă datele” / „Importă” din josul paginii le mută între browsere sau dispozitive.

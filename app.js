@@ -51,8 +51,30 @@ const FACETS = {
   case: [BRAND, F('type', 'Tip'), F('forms', 'Format placă de bază')],
   cooler: [BRAND, F('kind', 'Răcire'), F('rad', 'Radiator', v => v + ' mm'), F('sockets', 'Socket')],
 };
+// vânzătorul e pe produs (se poate schimba de la o citire la alta), restul filtrelor vin din atribute
+// Preferință globală: „doar eMAG” = folosește peste tot prețul ofertei eMAG și ascunde produsele fără ea.
+const pref = store.get('emag-pref', { emagOnly: false });
+const hasEmag = p => !!(p.emag_listed && p.emag?.length);
+const useEmag = p => pref.emagOnly && hasEmag(p);
+const priceHist = p => (useEmag(p) ? p.emag : p.history);     // istoricul de preț afișat
+const sellerOf = p => (useEmag(p) ? 'eMAG' : p.seller);
+const emagPrice = p => (hasEmag(p) ? p.emag[p.emag.length - 1][1] : null);
+const SELLER = F('seller', 'Vândut de', v => v, false);
+for (const k of Object.keys(FACETS)) FACETS[k].unshift(SELLER);
+const facetsFor = cat => FACETS[cat] || [SELLER];
+function sellerTag(p) {
+  const who = sellerOf(p);
+  let out = who ? `<span class="seller${who === 'eMAG' ? ' emag' : ''}">vândut de ${esc(who)}</span>` : '';
+  if (who !== 'eMAG' && hasEmag(p)) {            // cel mai ieftin e alt vânzător, dar există și ofertă eMAG
+    const diff = emagPrice(p) - cur(p);
+    out += `<span class="seller emag">la eMAG: ${esc(lei(emagPrice(p)))}${diff > 0 ? ` (+${esc(leiShort(diff))})` : ''}</span>`;
+  } else if (pref.emagOnly && who !== 'eMAG') {
+    out += '<span class="seller noemag">fără ofertă eMAG</span>';
+  }
+  return out;
+}
 const vals = (p, f) => {
-  const a = p.attrs?.[f.key];
+  const a = f.key === 'seller' ? sellerOf(p) : p.attrs?.[f.key];
   if (a == null || a === false) return [];
   return Array.isArray(a) ? a : [a];
 };
@@ -108,7 +130,7 @@ async function loadAll() {
 }
 
 function stats(p) {
-  const h = p.history;
+  const h = priceHist(p);
   const cur = h[h.length - 1][1];
   let min = h[0], max = h[0];
   for (const pt of h) { if (pt[1] < min[1]) min = pt; if (pt[1] > max[1]) max = pt; }
@@ -121,12 +143,12 @@ function stats(p) {
     atMin: h.length > 1 && cur <= min[1],
   };
 }
-const cur = p => p.history[p.history.length - 1][1];
+const cur = p => { const h = priceHist(p); return h[h.length - 1][1]; };
 
 /* ------------------------------------------------------------------ grafice */
 
 function chart(p, w, h, detailed) {
-  const hist = p.history;
+  const hist = priceHist(p);
   const end = p.listed ? today() : p.last_seen;
   const t = d => Date.parse(d + 'T00:00:00Z');
   const t0 = t(hist[0][0]);
@@ -162,7 +184,7 @@ function chart(p, w, h, detailed) {
 }
 
 function detailRow(p, cols) {
-  const pts = [...p.history].reverse().map((pt, i, arr) => {
+  const pts = [...priceHist(p)].reverse().map((pt, i, arr) => {
     const older = arr[i + 1];
     const d = older ? pt[1] - older[1] : 0;
     return `<tr><td>${dfmt(pt[0])}</td><td class="num">${esc(lei(pt[1]))}</td>` +
@@ -284,7 +306,7 @@ function renderBuild() {
         : `<a class="btn" href="#/alege/${k}">Schimbă</a>`;
       return `<tr><td class="cat">${i ? '' : label}</td>
         <td><div class="sel"><img alt="" src="${esc(safeUrl(p.img))}"><div><a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
-          <div>${chips(p, k)}</div></div></div></td>
+          <div>${chips(p, k)}${sellerTag(p)}</div></div></div></td>
         <td class="num"><span class="price">${esc(lei(s.cur * q))}</span>${q > 1 ? `<span class="sub">${q} × ${esc(lei(s.cur))}</span>` : ''}${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}</td>
         <td class="num">${esc(lei(s.min))}<span class="sub">minim, ${dfmt(s.minDate)}</span></td>
         <td class="num nowrap">${qty} <button data-act="remove" data-slot="${k}" data-pnk="${esc(pnk)}" title="Scoate din build">✕</button></td></tr>`;
@@ -295,13 +317,21 @@ function renderBuild() {
 
   const pw = power(x);
   const issues = check(build);
+  const all = CATS.flatMap(([k]) => lines(k));
+  const noEmag = all.filter(e => !hasEmag(e.p)).length;
+  if (pref.emagOnly && noEmag) issues.push({ level: 'warn', text: `${noEmag} ${noEmag === 1 ? 'piesă nu are' : 'piese nu au'} ofertă eMAG – la ${noEmag === 1 ? 'ea' : 'ele'} e afișat prețul altui vânzător.` });
+  else if (!pref.emagOnly && all.length) {
+    const other = all.filter(e => e.p.seller && e.p.seller !== 'eMAG').length;
+    if (other) issues.push({ level: 'info', text: `${other} ${other === 1 ? 'piesă e vândută' : 'piese sunt vândute'} de alt vânzător decât eMAG (prețul cel mai mic). Bifează „doar oferte eMAG” ca să vezi prețurile eMAG.` });
+  }
   const order = { error: 0, warn: 1, info: 2, ok: 3 };
   issues.sort((a, b) => order[a.level] - order[b.level]);
 
   $('#view').innerHTML = `<div class="build-grid"><div>
       <div class="table-wrap"><table class="build"><thead><tr><th>Componentă</th><th>Alegere</th><th class="num">Preț</th><th class="num">Istoric</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table></div>
-      <div class="toolbar"><button data-act="share">Copiază link build</button><button data-act="clear">Golește build-ul</button></div>
+      <div class="toolbar"><button data-act="share">Copiază link build</button><button data-act="clear">Golește build-ul</button>
+        <label class="check"><input id="b-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label></div>
     </div><aside>
       <div class="card"><div class="total-label">Total build (${CATS.filter(([k]) => !CAT[k].optional && lines(k).length).length}/${CATS.filter(([k]) => !CAT[k].optional).length} piese de bază)</div>
         <div class="total">${esc(lei(total))}</div>
@@ -346,6 +376,7 @@ function renderList({ id, mode, title, items, cat, facets, head }) {
     const entries = [...counts];
     const numeric = entries.every(([v]) => typeof v === 'number');
     entries.sort(numeric ? (a, b) => a[0] - b[0] : (a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
+    if (f.key === 'seller') entries.sort((a, b) => (b[0] === 'eMAG') - (a[0] === 'eMAG'));   // eMAG mereu primul
     const sel = new Set(st.sel[f.key] || []);
     return `<details class="facet" open><summary>${esc(f.label)}</summary><div class="facet-list">` +
       entries.map(([v, n], i) => `<label class="${i >= FACET_SHOWN && !sel.has(String(v)) ? 'extra' : ''}"><input type="checkbox" data-facet="${esc(f.key)}" value="${esc(v)}" ${sel.has(String(v)) ? 'checked' : ''}> ` +
@@ -360,6 +391,7 @@ function renderList({ id, mode, title, items, cat, facets, head }) {
         <label class="field">Caută în nume<input id="f-q" type="search" value="${esc(st.q)}" placeholder="ex: 5070 Ti, alb"></label>
         <div class="field">Preț (lei)<div class="range"><input id="f-pmin" type="number" min="0" step="50" placeholder="min" value="${esc(st.pmin)}">
           <span>–</span><input id="f-pmax" type="number" min="0" step="50" placeholder="max" value="${esc(st.pmax)}"></div></div>
+        <label class="check"><input id="f-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label>
         ${mode === 'pick' ? `<label class="check"><input id="f-compat" type="checkbox" ${st.compat ? 'checked' : ''}> doar compatibile cu build-ul</label>` : ''}
         ${mode !== 'fav' ? `<label class="check"><input id="f-fav" type="checkbox" ${st.fav ? 'checked' : ''}> doar favorite ★</label>` : ''}
         ${mode !== 'pick' ? `<label class="check"><input id="f-gone" type="checkbox" ${st.gone ? 'checked' : ''}> și cele dispărute din listă</label>` : ''}
@@ -389,6 +421,7 @@ function drawRows() {
     if (!p.listed && (mode === 'pick' || (mode === 'prices' && !st.gone))) return false;
     if (mode === 'pick' && st.compat && it.bad.length) return false;
     if (mode !== 'fav' && st.fav && !favs.has(it.pnk)) return false;
+    if (pref.emagOnly && mode !== 'fav' && !hasEmag(p)) return false;
     const c = cur(p);
     if (!isNaN(pmin) && c < pmin) return false;
     if (!isNaN(pmax) && c > pmax) return false;
@@ -422,7 +455,7 @@ function drawRows() {
       <td><img loading="lazy" alt="" src="${esc(safeUrl(p.img))}"></td>
       <td><a class="name" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
         ${s.atMin ? '<span class="badge">minim istoric</span>' : ''}${p.listed ? '' : `<span class="badge off">dispărut din ${dfmt(p.last_seen)}</span>`}
-        <div>${glabel ? `<span class="chip cat">${esc(glabel)}</span>` : ''}${chips(p, c)}</div>
+        <div>${glabel ? `<span class="chip cat">${esc(glabel)}</span>` : ''}${chips(p, c)}${sellerTag(p)}</div>
         ${bad?.length ? `<div class="reason">${esc(bad.join(' '))}</div>` : ''}</td>
       <td class="num"><span class="price">${esc(lei(s.cur))}</span>${change}</td>
       <td class="num">${esc(lei(s.min))}<span class="sub">${dfmt(s.minDate)}</span></td>
@@ -443,7 +476,7 @@ function renderPick(cat) {
   const g = G[cat];
   if (!g || !CAT[cat]) return go('#/build');
   renderList({
-    id: 'pick-' + cat, mode: 'pick', cat, items: entries(g), facets: FACETS[cat] || [],
+    id: 'pick-' + cat, mode: 'pick', cat, items: entries(g), facets: facetsFor(cat),
     title: 'Alege ' + low(CAT[cat].one),
     head: '<div class="page-head"><a class="btn" href="#/build">← Înapoi la build</a></div>',
   });
@@ -456,7 +489,7 @@ function renderPrices(key) {
   const head = '<div class="page-head cats">' + groups.map(x =>
     `<a class="pill${x === g ? ' active' : ''}" href="#/preturi/${esc(x.key)}">${esc(x.label)} <span class="cnt">${Object.values(x.items).filter(p => p.listed).length}</span></a>`).join('') + '</div>';
   renderList({
-    id: 'prices-' + g.key, mode: 'prices', cat: g.cat, items: entries(g), facets: FACETS[g.cat] || [],
+    id: 'prices-' + g.key, mode: 'prices', cat: g.cat, items: entries(g), facets: facetsFor(g.cat),
     title: g.label, head,
   });
 }
@@ -466,7 +499,151 @@ function renderFavs() {
   for (const g of groups) for (const [pnk, p] of Object.entries(g.items)) {
     if (favs.has(pnk)) items.push({ pnk, p, gcat: g.cat, glabel: g.label });
   }
-  renderList({ id: 'fav', mode: 'fav', cat: null, items, facets: [], title: 'Favorite' });
+  renderList({ id: 'fav', mode: 'fav', cat: null, items, facets: [SELLER], title: 'Favorite' });
+}
+
+/* ------------------------------------------------------------ build-uri exemplu */
+// Exemplele se calculează în browser din prețurile curente: pentru fiecare buget se alege perechea
+// procesor + placă video cu cel mai bun scor care încape în buget, cu restul pieselor cele mai ieftine
+// de la mărci cunoscute. Tabelele de mai jos sunt orientative și se pot ajusta liber.
+
+const EXAMPLE_BUDGETS = [5000, 10000, 15000];
+const EXAMPLE_PLATFORMS = [
+  { id: 'amd', label: 'AMD + AMD', cpu: 'AMD', gpu: 'AMD' },
+  { id: 'intel', label: 'Intel + nVidia', cpu: 'Intel', gpu: 'nVidia' },
+];
+// scor relativ de performanță în jocuri (mai mare = mai rapid)
+const GPU_SCORE = {
+  'RTX 5090': 200, 'RTX 5080': 150, 'RTX 5070 Ti': 125, 'RTX 5070': 100, 'RTX 5060 Ti': 78, 'RTX 5060': 62, 'RTX 5050': 48,
+  'RTX 4060': 52, 'RTX 3060': 42, 'RTX 3050': 32,
+  'RX 9070 XT': 120, 'RX 9070': 105, 'RX 9060 XT': 75, 'RX 7900 XTX': 135, 'RX 7900 XT': 110, 'RX 7800 XT': 90,
+  'RX 7700 XT': 78, 'RX 7600 XT': 55, 'RX 7600': 50, 'RX 6600': 40,
+};
+const CPU_SCORE = {
+  '5500': 44, '5600': 50, '5600X': 52, '5700X': 58, '5700X3D': 68, '5800X': 60, '5800X3D': 74, '5900X': 66, '5950X': 70,
+  '7500F': 62, '7600': 64, '7600X': 66, '7700': 70, '7700X': 72, '7800X3D': 90, '7900': 76, '7900X': 78, '7950X': 82, '7950X3D': 92,
+  '8400F': 54, '8700F': 62, '9600': 70, '9600X': 72, '9700X': 78, '9800X3D': 100, '9900X': 84, '9900X3D': 96, '9950X': 88, '9950X3D': 100,
+  '12100': 36, '12400': 48, '12600K': 58, '12700': 64, '12700K': 68, '12900K': 74, '13100': 38, '13400': 54, '13500': 58,
+  '13600K': 70, '13700': 74, '13700K': 78, '13900K': 86, '14100': 40, '14400': 56, '14500': 60, '14600K': 72, '14700': 78,
+  '14700K': 82, '14900K': 88, 'U225': 60, 'U235': 64, 'U245K': 72, 'U250K': 75, 'U265': 78, 'U265K': 82, 'U270K': 85, 'U285K': 90,
+};
+// mărci acceptate pentru piesele „de umplutură” (ca exemplele să nu aleagă produse no-name)
+const GOOD = {
+  motherboard: ['ASUS', 'MSI', 'Gigabyte', 'ASRock', 'Biostar'],
+  ram: ['Kingston', 'Corsair', 'G.Skill', 'Crucial', 'ADATA', 'XPG', 'Patriot', 'TeamGroup', 'Lexar', 'Goodram', 'PNY', 'Samsung', 'Silicon Power'],
+  storage: ['Samsung', 'Kingston', 'Crucial', 'WD', 'ADATA', 'XPG', 'Lexar', 'Kioxia', 'Seagate', 'SK Hynix', 'Patriot', 'PNY', 'Goodram', 'Silicon Power', 'Corsair', 'TeamGroup', 'Transcend'],
+  psu: ['Corsair', 'Seasonic', 'be quiet!', 'Cooler Master', 'Thermaltake', 'DeepCool', 'MSI', 'ASUS', 'Gigabyte', 'FSP', 'Chieftec', 'Enermax', 'NZXT', 'Antec', 'Endorfy', 'Montech', 'SilverStone', 'Super Flower', 'XPG', 'Sharkoon', 'Zalman'],
+  cooler: ['Arctic', 'Thermalright', 'DeepCool', 'Noctua', 'be quiet!', 'Cooler Master', 'Endorfy', 'ID-Cooling', 'Corsair', 'Zalman', 'Thermaltake', 'Montech'],
+};
+const ENTRY_CHIPSET = /^(A320|A520|A620|H410|H510|H610|H810)$/;
+const JUNK = /resigilat|refurbished|second[\s-]?hand|reconditionat|laptop|server|\bECC\b|RDIMM|registered|\bset\b|\bkit placa/i;
+
+function cpuKey(name) {
+  let m = name.match(/Ryzen\s+\d\s+(?:PRO\s+)?(\d{4}(?:X3D|X|F)?)/i);
+  if (m) return m[1].toUpperCase();
+  m = name.match(/i[3579][- ](\d{5})([A-Z]*)/i);
+  if (m) return m[1] + (/K/i.test(m[2]) ? 'K' : '');
+  m = name.match(/Ultra\s+\d\s+(\d{3})([A-Z]*)/i);
+  return m ? 'U' + m[1] + (/K/i.test(m[2]) ? 'K' : '') : null;
+}
+
+/** Cele mai ieftine produse dintr-o categorie care trec un test, sortate după preț. */
+function pool(cat, test) {
+  return Object.entries(G[cat]?.items || {})
+    .filter(([, p]) => p.listed && !JUNK.test(p.name) && (!pref.emagOnly || hasEmag(p)) && test(p, p.attrs || {}))
+    .map(([pnk, p]) => ({ pnk, p, a: p.attrs || {}, price: cur(p) }))
+    .sort((x, y) => x.price - y.price);
+}
+/** Păstrează doar cea mai ieftină ofertă pentru fiecare cheie (model). */
+function cheapestBy(list, key) {
+  const best = new Map();
+  for (const it of list) { const k = key(it); if (k && !best.has(k)) best.set(k, it); }
+  return [...best.values()];
+}
+
+function makeExample(platform, budget) {
+  const big = budget >= 9000;
+  const brandOk = cat => (p, a) => GOOD[cat].includes(a.brand);
+  const cpus = cheapestBy(pool('cpu', (p, a) => a.brand === platform.cpu && !a.bundle && a.socket && CPU_SCORE[cpuKey(p.name)] && cur(p) >= 250),
+    it => cpuKey(it.p.name)).map(it => ({ ...it, score: CPU_SCORE[cpuKey(it.p.name)] }));
+  const gpus = cheapestBy(pool('gpu', (p, a) => a.maker === platform.gpu && a.brand && GPU_SCORE[a.model]),
+    it => it.a.model + '/' + (it.a.gb || '')).map(it => ({ ...it, score: GPU_SCORE[it.a.model] / 2 * (it.a.gb && it.a.gb <= 8 && it.a.model.includes('60 Ti') ? 0.92 : 1) }));
+  const mobos = pool('motherboard', (p, a) => brandOk('motherboard')(p, a) && a.socket && a.ddr);
+  const rams = pool('ram', (p, a) => brandOk('ram')(p, a) && a.ddr && !a.sodimm && (a.gb || 0) >= (big ? 32 : 16) && (a.ddr < 5 || !a.mhz || a.mhz >= 5200));
+  const ssd = pool('storage', (p, a) => brandOk('storage')(p, a) && a.kind === 'SSD' && a.iface === 'NVMe' && (a.gb || 0) >= (big ? 960 : 480))[0];
+  const psus = pool('psu', (p, a) => brandOk('psu')(p, a) && a.watts && a.cert);
+  const cases = pool('case', (p, a) => a.brand && a.forms && !a.has_psu && cur(p) >= 150);
+  const coolers = pool('cooler', (p, a) => brandOk('cooler')(p, a) && a.kind === 'Aer' && cur(p) >= (big ? 120 : 70));
+  if (!ssd || !cases.length) return null;
+
+  // partea fixă pentru un socket: placă de bază + RAM + carcasă + cooler, varianta cea mai ieftină.
+  // Procesoarele de vârf (hi) cer placă de bază peste chipseturile de intrare și un cooler mai serios.
+  const caseFloor = budget >= 14000 ? 350 : big ? 250 : 150;
+  const memo = {};
+  const baseFor = (socket, hi) => {
+    const key = socket + (hi ? '+' : '');
+    if (key in memo) return memo[key];
+    let best = null;
+    for (const ddr of [4, 5]) {
+      const mb = mobos.find(m => m.a.socket === socket && m.a.ddr === ddr && !(hi && ENTRY_CHIPSET.test(m.a.chipset || '')));
+      const ram = rams.find(r => r.a.ddr === ddr);
+      if (!mb || !ram) continue;
+      const pc = cases.find(c => c.price >= caseFloor && (!mb.a.form || c.a.forms.flatMap(f => CASE_FITS[f] || [f]).includes(mb.a.form)));
+      const ok = c => c.price >= (hi ? 180 : 0);
+      const cool = coolers.find(c => ok(c) && c.a.sockets?.includes(socket)) || coolers.find(c => ok(c) && !c.a.sockets);
+      if (!pc || !cool) continue;
+      const cost = mb.price + ram.price + pc.price + cool.price;
+      if (!best || cost < best.cost) best = { motherboard: mb, ram, case: pc, cooler: cool, cost };
+    }
+    return (memo[key] = best);
+  };
+
+  let pick = null, cheapest = null;
+  for (const cpu of cpus) {
+    const base = baseFor(cpu.a.socket, cpu.score >= 72);
+    if (!base) continue;
+    for (const gpu of gpus) {
+      if (cpu.score < 40 + 0.4 * gpu.score) continue;               // procesor prea slab pentru placa video
+      if (cpu.score > 50 + 0.85 * gpu.score) continue;              // procesor mult prea scump pentru placa video
+      const need = power({ cpu: cpu.p, gpu: gpu.p }).rec;
+      const psu = psus.find(x => x.a.watts >= need);
+      if (!psu) continue;
+      const total = base.cost + ssd.price + cpu.price + gpu.price + psu.price;
+      // placa video contează cel mai mult în jocuri; procesorul doar departajează
+      const cand = { total, score: gpu.score + cpu.score * 0.25, parts: { cpu, cooler: base.cooler, motherboard: base.motherboard, ram: base.ram, storage: ssd, gpu, case: base.case, psu } };
+      if (!cheapest || total < cheapest.total) cheapest = cand;
+      if (total <= budget && (!pick || cand.score > pick.score || (cand.score === pick.score && total < pick.total))) pick = cand;
+    }
+  }
+  const res = pick || cheapest;
+  if (!res) return null;
+  res.over = !pick;
+  res.build = Object.fromEntries(Object.entries(res.parts).map(([k, it]) => [k, [{ pnk: it.pnk, q: 1 }]]));
+  res.issues = check(res.build).filter(i => i.level === 'error');
+  return res;
+}
+
+let examples = [];
+function renderExamples() {
+  current = null;
+  examples = [];
+  const cards = EXAMPLE_BUDGETS.map(budget => `<h2 class="ex-budget">Buget ${esc(leiShort(budget))}</h2><div class="ex-grid">` +
+    EXAMPLE_PLATFORMS.map(pl => {
+      const ex = makeExample(pl, budget);
+      if (!ex) return `<div class="card"><h2>${esc(pl.label)}</h2><p class="muted">Nu am găsit destule piese potrivite în datele curente.</p></div>`;
+      const i = examples.push(ex) - 1;
+      const pw = power({ cpu: ex.parts.cpu.p, gpu: ex.parts.gpu.p });
+      return `<div class="card ex"><div class="ex-head"><h2>${esc(pl.label)}</h2><span class="total">${esc(lei(ex.total))}</span></div>
+        <div class="muted">${ex.over ? `<span class="up">Nu încape în ${esc(leiShort(budget))} – acesta e cel mai ieftin build posibil.</span>` : `rămân ${esc(leiShort(budget - ex.total))} din buget`}
+          · consum ~${pw.load} W${ex.issues.length ? ` · <span class="up">${ex.issues.length} probleme de compatibilitate</span>` : ''}</div>
+        <table>${CATS.filter(([k]) => ex.parts[k]).map(([k, one]) => { const it = ex.parts[k]; return `<tr><td class="cat">${one}</td>
+          <td><a href="${esc(safeUrl(it.p.url))}" target="_blank" rel="noopener">${esc(it.p.name)}</a><div>${chips(it.p, k)}${sellerTag(it.p)}</div></td>
+          <td class="num">${esc(lei(it.price))}</td></tr>`; }).join('')}</table>
+        <button class="primary" data-act="use-example" data-i="${i}">Pune în build</button></div>`;
+    }).join('') + '</div>').join('');
+  $('#view').innerHTML = `<p class="summary">Build-uri generate automat din prețurile de acum${pref.emagOnly ? ', doar cu oferte eMAG' : ''}: perechea procesor + placă video
+    cu cel mai bun raport care încape în buget, iar restul pieselor cele mai ieftine de la mărci cunoscute. Sunt puncte de plecare – apasă „Pune în build” și schimbă ce vrei.
+    <label class="check inline"><input id="b-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG</label></p>${cards}`;
 }
 
 /* ---------------------------------------------------------- rutare și evenimente */
@@ -495,11 +672,17 @@ function route() {
   if (page === 'alege') renderPick(arg);
   else if (page === 'preturi') renderPrices(decodeURIComponent(arg || ''));
   else if (page === 'favorite') renderFavs();
+  else if (page === 'exemple') renderExamples();
   else renderBuild();
 }
 
 function readFilters() {
   const st = current.st;
+  if ($('#f-emag').checked !== pref.emagOnly) {      // schimbă sursa de preț: redesenează tot, cu filtrele recalculate
+    pref.emagOnly = $('#f-emag').checked;
+    store.set('emag-pref', pref);
+    return route();
+  }
   st.q = $('#f-q').value; st.pmin = $('#f-pmin').value; st.pmax = $('#f-pmax').value; st.sort = $('#f-sort').value;
   if ($('#f-compat')) st.compat = $('#f-compat').checked;
   if ($('#f-fav')) st.fav = $('#f-fav').checked;
@@ -529,6 +712,14 @@ function onClick(e) {
   else if (act === 'share') {
     navigator.clipboard.writeText(buildLink()).then(
       () => { btn.textContent = 'Link copiat'; }, () => { prompt('Copiază linkul:', buildLink()); });
+  }
+  else if (act === 'use-example') {
+    const ex = examples[Number(btn.dataset.i)];
+    const mine = CATS.some(([k]) => !CAT[k].optional && lines(k).length);
+    if (ex && (!mine || confirm('Înlocuiesc piesele de bază din build-ul tău cu acest exemplu?'))) {
+      Object.assign(build, JSON.parse(JSON.stringify(ex.build)));
+      saveBuild(); go('#/build');
+    }
   }
   else if (act === 'reset') { listState[current.id] = {}; store.set('emag-filters', listState); route(); }
   else if (act === 'facet-more') {
@@ -611,7 +802,10 @@ async function init() {
   const view = $('#view');
   view.addEventListener('click', onClick);
   view.addEventListener('input', e => { if (current && e.target.closest('.filters')) readFilters(); });
-  view.addEventListener('change', e => { if (current && e.target.id === 'f-sort') readFilters(); });
+  view.addEventListener('change', e => {
+    if (current && e.target.id === 'f-sort') readFilters();
+    if (e.target.id === 'b-emag') { pref.emagOnly = e.target.checked; store.set('emag-pref', pref); route(); }
+  });
   window.addEventListener('hashchange', route);
   $('#export').addEventListener('click', exportData);
   $('#import').addEventListener('click', () => $('#import-file').click());
