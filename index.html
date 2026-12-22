@@ -3,88 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>eMAG Tracker – istoric prețuri și build PC</title>
+<title>eMAG Tracker – build PC și istoric de prețuri</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
   <h1>eMAG Tracker</h1>
   <nav>
-    <button class="tab active" data-tab="prices">Prețuri</button>
-    <button class="tab" data-tab="build">Build PC</button>
+    <a class="tab" data-tab="build" href="#/build">Build PC</a>
+    <a class="tab" data-tab="preturi" href="#/preturi">Prețuri</a>
+    <a class="tab" data-tab="favorite" href="#/favorite">★ Favorite <span id="fav-count"></span></a>
   </nav>
   <span id="generated"></span>
 </header>
 
-<main>
-  <section id="prices">
-    <div class="controls">
-      <label>Căutare urmărită
-        <select id="search-select"></select>
-      </label>
-      <label>Filtru nume
-        <input id="q" type="search" placeholder="ex: 5070 Ti, ASUS, alb">
-      </label>
-      <label>Preț min
-        <input id="pmin" type="number" min="0" step="50" placeholder="lei">
-      </label>
-      <label>Preț max
-        <input id="pmax" type="number" min="0" step="50" placeholder="lei">
-      </label>
-      <label>Sortare
-        <select id="sort">
-          <option value="price">Preț crescător</option>
-          <option value="-price">Preț descrescător</option>
-          <option value="drop">Cea mai mare scădere</option>
-          <option value="vsmin">Cel mai aproape de minimul istoric</option>
-          <option value="name">Nume</option>
-        </select>
-      </label>
-      <label class="check"><input id="only-drops" type="checkbox"> doar cu preț scăzut</label>
-      <label class="check"><input id="show-gone" type="checkbox"> și cele dispărute din listă</label>
-    </div>
-    <p id="summary" class="summary"></p>
-    <div class="table-wrap">
-      <table id="products">
-        <thead>
-          <tr>
-            <th></th><th>Produs</th><th class="num">Preț acum</th><th class="num">Schimbare</th>
-            <th class="num">Minim</th><th class="num">Maxim</th><th>Evoluție</th>
-          </tr>
-        </thead>
-        <tbody></tbody>
-      </table>
-    </div>
-  </section>
-
-  <section id="build" hidden>
-    <div class="build-grid">
-      <div>
-        <div class="controls">
-          <label class="check"><input id="only-compat" type="checkbox" checked> arată doar piese compatibile cu ce am ales</label>
-          <button id="share" type="button">Copiază link build</button>
-          <button id="clear" type="button">Golește</button>
-        </div>
-        <div id="slots"></div>
-      </div>
-      <aside>
-        <div class="card">
-          <div class="total-label">Total build</div>
-          <div id="total" class="total">0 lei</div>
-          <div id="power" class="muted"></div>
-        </div>
-        <div class="card">
-          <h2>Compatibilitate</h2>
-          <ul id="issues"></ul>
-        </div>
-      </aside>
-    </div>
-  </section>
-</main>
+<main id="view"><p class="summary">Se încarcă…</p></main>
 
 <footer>
-  Date citite de pe emag.ro o dată sau de două ori pe zi. Verificările de compatibilitate sunt
-  orientative (deduse din titlu și specificații) – confirmă pe pagina produsului înainte să cumperi.
+  Prețuri citite de pe emag.ro. Verificările de compatibilitate sunt orientative (deduse din titlu și
+  specificații) – confirmă pe pagina produsului înainte să cumperi.
 </footer>
 <script src="app.js"></script>
 </body>

@@ -220,11 +220,49 @@ def gpu_model(name: str) -> str | None:
     return model
 
 
+BRANDS = """ASUS MSI Gigabyte ASRock Palit Gainward Zotac PNY Sapphire PowerColor XFX Inno3D KFA2 Biostar
+AMD Intel Kingston Corsair G.Skill Crucial ADATA A-Data XPG Patriot TeamGroup Team Samsung WD Western
+Seagate Kioxia Lexar HIKSEMI Hikvision Verbatim Goodram Transcend Hynix Micron Seasonic be Cooler
+Thermaltake DeepCool Arctic Noctua NZXT Fractal Lian AQIRYS Serioux Segotep Aerocool Genesis Gamdias
+Zalman Chieftec FSP Enermax EVGA Montech Endorfy ID-Cooling Thermalright Antec Phanteks Inter-Tech Spacer
+nJoy Redragon Marvo Floston Sharkoon Xilence SilverStone Akyga LC-Power Raidmax 1stPlayer Darkflash
+Jonsbo Logic iBOX Natec Apacer Netac Intenso Mushkin Lenovo HP Dell Acer Biwin Sabrent SanDisk Toshiba
+Gembird Tracer Cougar Silicon Super Yeston Maxsun Manli Leadtek Matrox AFOX Sparkle Acer Colorful ASUSTOR
+Dahua Emtec Kingmax Integral Philips Platinet Maxtor Tacens Mars Rampage Inaza Frontier Segotep Scythe
+Alphacool EKWB EK Valkyrie Ocypus Tryx Hyte Geometric APNX Okinos Zalman SAMA Qube Bitfenix Raijintek
+Delock Supermicro Orico Addlink Nextorage Solidigm PNY Ediloca Fanxiang Twinmos""".split()
+BRAND_FIX = {"be": "be quiet!", "Cooler": "Cooler Master", "Fractal": "Fractal Design", "Lian": "Lian Li",
+             "Western": "WD", "A-Data": "ADATA", "Team": "TeamGroup", "Silicon": "Silicon Power",
+             "Super": "Super Flower", "Hynix": "SK Hynix", "EK": "EKWB"}
+BRAND_NEXT = {"be": "quiet", "Cooler": "master", "Fractal": "design", "Lian": "li", "Western": "digital",
+              "Silicon": "power", "Super": "flower", "Team": "group"}
+
+
+def find_brand(name: str) -> str | None:
+    words = re.findall(r"[\w.!-]+", name)
+    low = [w.lower() for w in words]
+    best = None
+    for b in BRANDS:
+        bl = b.lower()
+        for i, w in enumerate(low[:8]):
+            if w == bl or (bl in ("team", "sk") and w.startswith(bl)):
+                if b in BRAND_NEXT and not (i + 1 < len(low) and low[i + 1].startswith(BRAND_NEXT[b])):
+                    if b != "Team":
+                        continue
+                if best is None or i < best[0]:
+                    best = (i, BRAND_FIX.get(b, b))
+                break
+    return best[1] if best else None
+
+
 def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict:
     """Atribute normalizate folosite de verificarea de compatibilitate."""
     a: dict = {}
     s = specs or {}
     both = name + " " + " ".join(f"{k} {v}" for k, v in s.items())
+    brand = find_brand(name)
+    if brand:
+        a["brand"] = brand
     if category == "cpu":
         if re.match(r"\s*(set|kit|pachet)\b", name, re.I) or "placa de baza" in name.lower():
             a["bundle"] = True
@@ -232,6 +270,21 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
         sock = socks[0] if socks else cpu_socket_from_model(name)
         if sock:
             a["socket"] = sock
+        cores = first_num(s.get("Numar nuclee"))
+        if not cores:
+            m = re.search(r"(\d+)\s*(?:nuclee|cores?\b|-core|C\s*/)", name, re.I)
+            cores = float(m.group(1)) if m else None
+        if cores and cores <= 128:
+            a["cores"] = int(cores)
+        m = re.search(r"(Ryzen\s+(?:Threadripper|\d)|Core\s+Ultra\s+\d|Core\s+i\d|i[3579](?=-\d)|Athlon|Pentium|Celeron|Xeon|EPYC)", name, re.I)
+        if m:
+            ser = re.sub(r"\s+", " ", m.group(1)).title().replace("Epyc", "EPYC")
+            a["series"] = re.sub(r"^I(\d)$", r"Core i\1", ser).replace("Core I", "Core i")
+        if "brand" not in a or a["brand"] not in ("AMD", "Intel"):
+            if re.search(r"ryzen|athlon|epyc|threadripper", name, re.I):
+                a["brand"] = "AMD"
+            elif re.search(r"core|pentium|celeron|xeon", name, re.I):
+                a["brand"] = "Intel"
         tdp = first_num(s.get("Putere termica (W)"))
         if tdp:
             a["tdp"] = int(tdp)
@@ -264,19 +317,32 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
         ff = form_factors(s.get("Format", "")) or form_factors(name)
         if ff:
             a["form"] = ff[0]
+        m = re.search(r"\b([ABHXZQW]\d{3})[A-Z]{0,2}\b", name.upper())
+        if m:
+            a["chipset"] = m.group(1)
+        if re.search(r"wi-?fi|\bAX\b|\bAC\b", name, re.I):
+            a["wifi"] = True
     elif category == "ram":
         ddr = re.findall(r"DDR\s?([345])", (s.get("Tip memorie", "") + " " + name).upper())
         if ddr:
             a["ddr"] = int(ddr[0])
-        cap = re.search(r"(\d+)\s*GB", name, re.I)
-        if cap:
-            a["gb"] = int(cap.group(1))
+        gbs = [int(x) for x in re.findall(r"(\d+)\s*GB", name, re.I)]
+        kit = re.search(r"(\d)\s*x\s*(\d+)\s*GB", name, re.I)
+        if kit:
+            gbs.append(int(kit.group(1)) * int(kit.group(2)))
+            a["kit"] = f"{kit.group(1)} x {kit.group(2)} GB"
+        if gbs:
+            a["gb"] = max(gbs)
+        mhz = re.search(r"(\d{4})\s*(?:MHz|MT)", name, re.I) or re.search(r"(\d{4})", s.get("Frecventa", ""))
+        if mhz:
+            a["mhz"] = int(mhz.group(1))
         if re.search(r"SO-?DIMM|laptop|notebook", both, re.I):
             a["sodimm"] = True
     elif category == "gpu":
         model = gpu_model(name) or gpu_model(s.get("Procesor Video", ""))
         if model:
             a["model"] = model
+            a["maker"] = {"RTX": "nVidia", "GTX": "nVidia", "RX": "AMD", "Arc": "Intel"}[model.split()[0]]
         mem = re.search(r"(\d+)\s*GB", name, re.I)
         if mem:
             a["gb"] = int(mem.group(1))
@@ -298,6 +364,11 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
             w = float(m.group(1)) if m else None
         if w:
             a["watts"] = int(w)
+        cert = re.search(r"(?:80\s*PLUS|80\+|Cybenetics)\s*(Bronze|Silver|Gold|Platinum|Titanium|White|Standard)", both, re.I)
+        if cert:
+            a["cert"] = cert.group(1).title()
+        if s.get("Sursa modulara", "").lower().startswith("da") or re.search(r"modular", name, re.I):
+            a["modular"] = True
         ff = form_factors(s.get("Format", ""))
         if "SFX" in (s.get("Format", "") + name).upper():
             a["form"] = "SFX"
@@ -315,12 +386,23 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
                     a["gpu_max"] = int(w)
         if "cu sursa" in name.lower():
             a["has_psu"] = True
+        t = (s.get("Tip carcasa", "") + " " + name)
+        for rx, label in ((r"full[\s-]*tower", "Full Tower"), (r"mid(dle)?[\s-]*tower", "Middle Tower"),
+                          (r"mini[\s-]*tower", "Mini Tower"), (r"micro[\s-]*tower", "Micro Tower"),
+                          (r"\bcube\b|\bSFF\b|mini[\s-]*itx", "Compactă")):
+            if re.search(rx, t, re.I):
+                a["type"] = label
+                break
     elif category == "cooler":
         socks = norm_sockets(s.get("Socket", ""))
         if socks:
             a["sockets"] = socks
-        if re.search(r"lichid|AIO", both, re.I):
+        if re.search(r"lichid|\bAIO\b|liquid|water", both, re.I):
             a["liquid"] = True
+            m = re.search(r"\b(120|240|280|360|420)\b", name)
+            if m:
+                a["rad"] = int(m.group(1))
+        a["kind"] = "Lichid (AIO)" if a.get("liquid") else "Aer"
     elif category == "storage":
         t = (s.get("Interfata", "") + " " + s.get("Form Factor", "") + " " + name).upper()
         if "NVME" in t or "PCIE" in t or "PCI EXPRESS" in t or "PCI-E" in t:
@@ -329,6 +411,13 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
             a["iface"] = "SATA"
         if "M.2" in t or "M2 " in t:
             a["m2"] = True
+            a["form"] = "M.2"
+        elif "2.5" in t:
+            a["form"] = '2.5"'
+        m = re.search(r"(\d+(?:[.,]\d+)?)\s*(TB|GB)\b", name, re.I)
+        if m:
+            v = float(m.group(1).replace(",", "."))
+            a["gb"] = int(v * 1000) if m.group(2).upper() == "TB" else int(v)
     return a
 
 
@@ -433,28 +522,39 @@ def main() -> int:
 
         # specificatii pentru produsele noi (o singura data per produs)
         cat = s.get("category")
+        spec_path = DATA / "specs" / f"{s['id']}.json"
+        cache = load(spec_path) if cat else {}
         if run and cat and not blocked:
             todo = [
-                p for p in doc.get("products", {}).values()
-                if p.get("listed") and "specs_ok" not in p and p.get("url")
+                (pnk, p) for pnk, p in doc.get("products", {}).items()
+                if p.get("listed") and pnk not in cache and p.get("url")
             ]
-            for p in todo[:spec_budget]:
+            done = 0
+            for pnk, p in todo[:spec_budget]:
                 try:
-                    p["attrs"] = derive_attrs(cat, p["name"], parse_specs(fetch(p["url"])))
-                    p["specs_ok"] = 1
+                    cache[pnk] = parse_specs(fetch(p["url"]))
+                    done += 1
                 except Blocked as e:
                     print(f"  BLOCAT la specificatii: {e}", file=sys.stderr)
                     blocked = True
                     break
                 except Exception as e:
                     print(f"  specificatii esuate pentru {p['name'][:50]}: {e}", file=sys.stderr)
-                    p["specs_ok"] = 0
+                    cache[pnk] = {}
                 time.sleep(delay)
             if todo:
-                print(f"  specificatii: {sum(1 for p in todo if 'specs_ok' in p)}/{len(todo)} descarcate")
-        for p in doc.get("products", {}).values():
-            if cat and not p.get("specs_ok"):
-                p["attrs"] = derive_attrs(cat, p["name"], {})
+                print(f"  specificatii: {done} descarcate, {len(todo) - done} ramase")
+            if done:
+                spec_path.parent.mkdir(exist_ok=True)
+                spec_path.write_text(
+                    "{\n" + ",\n".join(
+                        f" {json.dumps(k)}: " + json.dumps(cache[k], ensure_ascii=False, separators=(",", ":"))
+                        for k in sorted(cache)
+                    ) + "\n}\n", encoding="utf-8", newline="\n")
+        for pnk, p in doc.get("products", {}).items():
+            p.pop("specs_ok", None)
+            if cat:
+                p["attrs"] = derive_attrs(cat, p["name"], cache.get(pnk, {}))
 
         if doc.get("products"):
             dump(path, doc)
@@ -469,10 +569,13 @@ def main() -> int:
                 }
             )
 
+    if blocked and not any(i.get("updated", "").startswith(today) for i in index):
+        print("eMAG a blocat cererile de pe aceasta adresa. Nimic de actualizat.", file=sys.stderr)
+        return 2
     (DATA / "index.json").write_text(
         json.dumps({"generated": now.strftime("%Y-%m-%d %H:%M"), "searches": index},
                    ensure_ascii=False, indent=1) + "\n",
-        encoding="utf-8",
+        encoding="utf-8", newline="\n",
     )
     if blocked:
         print("eMAG a blocat cererile de pe aceasta adresa. Datele existente au ramas neschimbate.", file=sys.stderr)

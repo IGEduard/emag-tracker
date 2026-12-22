@@ -5,32 +5,30 @@ istoricul lor. Are și un configurator de PC care verifică dacă piesele alese 
 
 ## Ce face
 
-- **Prețuri** – pentru fiecare căutare urmărită: preț curent, ultima schimbare, minim și maxim istoric,
-  grafic de evoluție, filtre după nume și interval de preț, sortare după cea mai mare scădere.
-- **Build PC** – alegi procesor, placă de bază, RAM, placă video, stocare, sursă, carcasă, cooler din
-  produsele urmărite și vezi totalul plus verificările:
-  socket procesor ↔ placă de bază, DDR4/DDR5, socket cooler, format placă de bază ↔ carcasă,
-  puterea sursei față de consumul estimat. Build-ul se poate trimite ca link.
+- **Build PC** – lista de piese (procesor, cooler, placă de bază, RAM, stocare, placă video, carcasă, sursă).
+  Apeși pe „Alege…" la o piesă și ajungi pe o pagină cu filtre (marcă, socket, model, capacitate, preț…);
+  alegi una cu „Adaugă" și te întorci la listă. Implicit vezi doar piesele compatibile cu ce ai ales deja.
+  Pagina arată totalul, consumul estimat și verificările: socket procesor ↔ placă de bază, DDR4/DDR5,
+  socket cooler, format placă de bază ↔ carcasă, puterea sursei. Build-ul se poate trimite ca link.
+- **Prețuri** – toate produsele urmărite, pe categorii, cu aceleași filtre: preț curent, ultima schimbare,
+  minim și maxim istoric, grafic de evoluție (click pe rând).
+- **Favorite** – apeși ★ pe orice produs și îl găsești în pagina Favorite; „doar favorite" merge și ca filtru.
+  Favoritele, build-ul și filtrele se țin minte în browserul în care le-ai setat.
 
 Verificările sunt deduse din titlul și specificațiile de pe eMAG, deci sunt orientative.
 
-## Adaugă o căutare
+## Ce produse urmărește
 
-Pune filtrele dorite pe emag.ro, copiază linkul și adaugă-l în [config.json](config.json):
+[config.json](config.json) are câte o intrare pentru fiecare categorie: toate plăcile video în stoc și
+primele 6 pagini (cele mai populare) din celelalte categorii. Poți mări `max_pages` sau adăuga orice
+alt link de listare de pe emag.ro:
 
 ```json
-{
-  "id": "gpu-nvidia-16gb",
-  "name": "Plăci video nVidia 16 GB (în stoc)",
-  "category": "gpu",
-  "url": "https://www.emag.ro/search/placi_video/stoc/filter/.../c",
-  "max_pages": 10
-}
+{ "id": "monitoare", "name": "Monitoare", "url": "https://www.emag.ro/monitoare-lcd-led/stoc/c", "max_pages": 5 }
 ```
 
-`category` e opțional și spune în ce loc din configurator apar produsele:
-`cpu`, `motherboard`, `ram`, `gpu`, `storage`, `psu`, `case`, `cooler`.
-Fără `category`, căutarea apare doar la prețuri (merge pentru orice produs de pe eMAG, nu doar PC).
+`category` (`cpu`, `motherboard`, `ram`, `gpu`, `storage`, `psu`, `case`, `cooler`) pune produsele și în
+configurator. Fără `category`, intrarea apare doar la prețuri.
 
 ## Rulare
 

@@ -1,5 +1,7 @@
 'use strict';
 
+/* ------------------------------------------------------------------ utilitare */
+
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const lei = n => n.toLocaleString('ro-RO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' lei';
@@ -7,16 +9,81 @@ const leiShort = n => Math.round(n).toLocaleString('ro-RO') + ' lei';
 const dfmt = d => { const [y, m, day] = d.split('-'); return `${day}.${m}.${y}`; };
 const today = () => new Date().toISOString().slice(0, 10);
 const safeUrl = u => (/^https:\/\/([a-z0-9-]+\.)*(emag\.ro|akamaized\.net)\//i.test(u || '') ? u : '');
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* fără stocare */ } },
+};
 
-const state = { index: null, docs: {}, open: new Set() };
+/* ------------------------------------------------------- categorii și filtre */
 
-async function getDoc(id) {
-  if (!state.docs[id]) {
-    const r = await fetch(`data/${id}.json`, { cache: 'no-cache' });
-    if (!r.ok) throw new Error(`Nu pot citi data/${id}.json`);
-    state.docs[id] = await r.json();
+// [cheie, nume la singular (slot în build), nume la plural (listă)]
+const CATS = [
+  ['cpu', 'Procesor', 'Procesoare'], ['cooler', 'Cooler procesor', 'Coolere'],
+  ['motherboard', 'Placă de bază', 'Plăci de bază'], ['ram', 'Memorie RAM', 'Memorii RAM'],
+  ['storage', 'Stocare', 'SSD-uri'], ['gpu', 'Placă video', 'Plăci video'],
+  ['case', 'Carcasă', 'Carcase'], ['psu', 'Sursă', 'Surse'],
+];
+const CAT = Object.fromEntries(CATS.map(([k, one, many]) => [k, { one, many }]));
+
+const gbFmt = v => (v >= 1000 ? (v / 1000) + ' TB' : v + ' GB');
+const modern = v => /AM[45]|LGA1(700|851)/.test(v);
+const F = (key, label, fmt = v => v, chip = true) => ({ key, label, fmt, chip });
+const BRAND = F('brand', 'Marcă', v => v, false);
+const FACETS = {
+  cpu: [BRAND, F('socket', 'Socket'), F('series', 'Serie'), F('cores', 'Nuclee', v => v + ' nuclee')],
+  motherboard: [BRAND, F('socket', 'Socket'), F('chipset', 'Chipset'), F('ddr', 'Tip memorie', v => 'DDR' + v),
+    F('form', 'Format'), F('wifi', 'Wi-Fi', () => 'Wi-Fi')],
+  ram: [BRAND, F('ddr', 'Tip', v => 'DDR' + v), F('gb', 'Capacitate totală', v => v + ' GB'),
+    F('mhz', 'Frecvență', v => v + ' MHz'), F('kit', 'Kit')],
+  gpu: [F('maker', 'Chipset', v => v, false), F('model', 'Model'), F('gb', 'Memorie', v => v + ' GB'), BRAND],
+  storage: [BRAND, F('iface', 'Interfață'), F('gb', 'Capacitate', gbFmt), F('form', 'Format')],
+  psu: [BRAND, F('watts', 'Putere', v => v + ' W'), F('cert', 'Certificare', v => '80+ ' + v), F('modular', 'Modulară', () => 'modulară')],
+  case: [BRAND, F('type', 'Tip'), F('forms', 'Format placă de bază')],
+  cooler: [BRAND, F('kind', 'Răcire'), F('rad', 'Radiator', v => v + ' mm'), F('sockets', 'Socket')],
+};
+const vals = (p, f) => {
+  const a = p.attrs?.[f.key];
+  if (a == null || a === false) return [];
+  return Array.isArray(a) ? a : [a];
+};
+const chips = (p, cat) => (FACETS[cat] || []).filter(f => f.chip).map(f => {
+  let v = vals(p, f);
+  if (f.key === 'sockets') v = v.filter(modern);
+  return v.length ? `<span class="chip">${esc(v.map(f.fmt).join(' / '))}</span>` : '';
+}).join('');
+
+/* --------------------------------------------------------------------- stare */
+
+const groups = [];            // { key, label, cat, items: {pnk: p}, updated, url }
+const G = {};                 // key -> group
+const favs = new Set(store.get('emag-fav', []));
+const build = store.get('emag-build', {});   // categorie -> pnk
+const listState = store.get('emag-filters', {});
+const open = new Set();
+let current = null;           // pagina de listă afișată acum
+
+const saveFavs = () => { store.set('emag-fav', [...favs]); $('#fav-count').textContent = favs.size ? `(${favs.size})` : ''; };
+const saveBuild = () => store.set('emag-build', build);
+
+async function loadAll() {
+  const r = await fetch('data/index.json', { cache: 'no-cache' });
+  if (!r.ok) throw new Error('Nu există încă date. Rulează: python tracker/scrape.py');
+  const index = await r.json();
+  $('#generated').textContent = 'Ultima citire: ' + index.generated;
+  const docs = await Promise.all(index.searches.map(s =>
+    fetch(`data/${s.id}.json`, { cache: 'no-cache' }).then(x => x.json())));
+  for (const doc of docs) {
+    const key = doc.category || doc.id;
+    let g = G[key];
+    if (!g) {
+      g = G[key] = { key, cat: doc.category || null, label: CAT[doc.category]?.many || doc.name, items: {}, updated: doc.updated, url: doc.url };
+      groups.push(g);
+    }
+    for (const [pnk, p] of Object.entries(doc.products)) if (p.listed || !g.items[pnk]) g.items[pnk] = p;
   }
-  return state.docs[id];
+  const order = CATS.map(c => c[0]);
+  const rank = g => { const i = order.indexOf(g.key); return i < 0 ? 99 : i; };
+  groups.sort((a, b) => rank(a) - rank(b));
 }
 
 function stats(p) {
@@ -33,6 +100,7 @@ function stats(p) {
     atMin: h.length > 1 && cur <= min[1],
   };
 }
+const cur = p => p.history[p.history.length - 1][1];
 
 /* ------------------------------------------------------------------ grafice */
 
@@ -72,89 +140,20 @@ function chart(p, w, h, detailed) {
   return out + '</svg>';
 }
 
-/* ------------------------------------------------------------------ prețuri */
-
-const ATTR_LABEL = {
-  socket: v => v, ddr: v => 'DDR' + v, form: v => v, forms: v => v.join(' / '), watts: v => v + ' W',
-  model: v => v, gb: v => v + ' GB', tdp: v => 'TDP ' + v + ' W', iface: v => v, length: v => v + ' mm',
-  sockets: v => v.filter(s => /AM[45]|LGA1(700|851)/.test(s)).join(' '), liquid: () => 'AIO', bundle: () => 'pachet', sodimm: () => 'SO-DIMM',
-};
-const chips = a => Object.entries(a || {}).filter(([k]) => ATTR_LABEL[k])
-  .map(([k, v]) => `<span class="chip">${esc(ATTR_LABEL[k](v))}</span>`).join('');
-
-async function renderPrices() {
-  const id = $('#search-select').value;
-  if (!id) return;
-  const doc = await getDoc(id);
-  const q = $('#q').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const pmin = parseFloat($('#pmin').value), pmax = parseFloat($('#pmax').value);
-  const showGone = $('#show-gone').checked, onlyDrops = $('#only-drops').checked;
-  let rows = Object.entries(doc.products).map(([pnk, p]) => ({ pnk, p, s: stats(p) }));
-  const listed = rows.filter(r => r.p.listed);
-  rows = rows.filter(r => {
-    if (!showGone && !r.p.listed) return false;
-    if (onlyDrops && !(r.s.delta < 0)) return false;
-    if (!isNaN(pmin) && r.s.cur < pmin) return false;
-    if (!isNaN(pmax) && r.s.cur > pmax) return false;
-    const n = r.p.name.toLowerCase();
-    return q.every(w => n.includes(w));
-  });
-  const sort = $('#sort').value;
-  const cmp = {
-    'price': (a, b) => a.s.cur - b.s.cur,
-    '-price': (a, b) => b.s.cur - a.s.cur,
-    'drop': (a, b) => a.s.pct - b.s.pct,
-    'vsmin': (a, b) => (a.s.cur / a.s.min) - (b.s.cur / b.s.min) || a.s.cur - b.s.cur,
-    'name': (a, b) => a.p.name.localeCompare(b.p.name, 'ro'),
-  }[sort];
-  rows.sort(cmp);
-
-  const drops = listed.filter(r => r.s.delta < 0).length, ups = listed.filter(r => r.s.delta > 0).length;
-  const cheapest = listed.length ? Math.min(...listed.map(r => r.s.cur)) : 0;
-  $('#summary').innerHTML =
-    `${rows.length} afișate din ${listed.length} în listă · cel mai ieftin: <b>${esc(lei(cheapest))}</b> · ` +
-    `<span class="down">${drops} scăderi</span> · <span class="up">${ups} scumpiri</span> · ` +
-    `actualizat ${esc(doc.updated || '?')} · <a href="${esc(safeUrl(doc.url))}" target="_blank" rel="noopener">deschide pe eMAG</a>`;
-
-  const tb = $('#products tbody');
-  tb.innerHTML = rows.map(({ pnk, p, s }) => {
-    const change = s.prev == null
-      ? `<span class="sub">urmărit din ${dfmt(p.first_seen)}</span>`
-      : `<span class="${s.delta < 0 ? 'down' : 'up'}">${s.delta < 0 ? '▼' : '▲'} ${esc(lei(Math.abs(s.delta)))} (${s.pct.toFixed(1)}%)</span>` +
-        `<span class="sub">din ${dfmt(s.since)}</span>`;
-    let html = `<tr class="row${p.listed ? '' : ' gone'}" data-pnk="${esc(pnk)}">
-      <td><img loading="lazy" alt="" src="${esc(safeUrl(p.img))}"></td>
-      <td><a class="name" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
-        ${s.atMin ? '<span class="badge">minim istoric</span>' : ''}${p.listed ? '' : `<span class="badge off">dispărut din ${dfmt(p.last_seen)}</span>`}
-        <div>${chips(p.attrs)}</div></td>
-      <td class="num"><span class="price">${esc(lei(s.cur))}</span></td>
-      <td class="num">${change}</td>
-      <td class="num">${esc(lei(s.min))}<span class="sub">${dfmt(s.minDate)}</span></td>
-      <td class="num">${esc(lei(s.max))}<span class="sub">${dfmt(s.maxDate)}</span></td>
-      <td>${chart(p, 140, 36, false)}</td></tr>`;
-    if (state.open.has(pnk)) html += detailRow(p);
-    return html;
-  }).join('') || '<tr><td colspan="7">Niciun produs nu se potrivește cu filtrele.</td></tr>';
-}
-
-function detailRow(p) {
+function detailRow(p, cols) {
   const pts = [...p.history].reverse().map((pt, i, arr) => {
     const older = arr[i + 1];
     const d = older ? pt[1] - older[1] : 0;
     return `<tr><td>${dfmt(pt[0])}</td><td class="num">${esc(lei(pt[1]))}</td>` +
       `<td class="num ${d < 0 ? 'down' : d > 0 ? 'up' : ''}">${older ? (d > 0 ? '+' : '') + esc(lei(d)) : ''}</td></tr>`;
   }).join('');
-  return `<tr class="detail"><td colspan="7"><div class="detail-grid">${chart(p, 900, 240, true)}
+  return `<tr class="detail"><td colspan="${cols}"><div class="detail-grid">${chart(p, 900, 240, true)}
     <table><thead><tr><th>Data</th><th class="num">Preț</th><th class="num">Diferență</th></tr></thead><tbody>${pts}</tbody></table>
     </div></td></tr>`;
 }
 
-/* ----------------------------------------------------------------- build PC */
+/* ------------------------------------------------------------ compatibilitate */
 
-const SLOTS = [
-  ['cpu', 'Procesor'], ['motherboard', 'Placă de bază'], ['ram', 'Memorie RAM'], ['gpu', 'Placă video'],
-  ['storage', 'Stocare'], ['psu', 'Sursă'], ['case', 'Carcasă'], ['cooler', 'Cooler'],
-];
 // [consum tipic W, sursă recomandată W]
 const GPU_POWER = {
   'RTX 5090': [575, 1000], 'RTX 5080': [360, 850], 'RTX 5070 Ti': [300, 750], 'RTX 5070': [250, 650],
@@ -168,23 +167,8 @@ const GPU_POWER = {
 };
 const CASE_FITS = { 'E-ATX': ['E-ATX', 'ATX', 'mATX', 'ITX'], 'ATX': ['ATX', 'mATX', 'ITX'], 'mATX': ['mATX', 'ITX'], 'ITX': ['ITX'] };
 
-const build = {};          // slot -> pnk
-const parts = {};          // slot -> { pnk -> product }
-let openSlot = null;
-
-async function loadParts() {
-  for (const s of state.index.searches) {
-    if (!s.category) continue;
-    const doc = await getDoc(s.id);
-    const bucket = parts[s.category] ||= {};
-    for (const [pnk, p] of Object.entries(doc.products)) {
-      if (p.listed || !bucket[pnk]) bucket[pnk] = p;
-    }
-  }
-}
-
-const cur = p => p.history[p.history.length - 1][1];
-const picked = (b = build) => Object.fromEntries(SLOTS.map(([k]) => [k, b[k] && parts[k]?.[b[k]]]).filter(([, v]) => v));
+const picked = (b = build) => Object.fromEntries(
+  CATS.map(([k]) => [k, b[k] && G[k]?.items[b[k]]]).filter(([, v]) => v));
 
 function check(b) {
   const x = picked(b), out = [];
@@ -226,18 +210,17 @@ function check(b) {
   } else if (x.case && x.gpu) {
     add('info', ['case', 'gpu'], 'Verifică manual lungimea plăcii video față de spațiul din carcasă.');
   }
-
   const pw = power(x);
   if (x.psu) {
     const w = A('psu').watts;
     if (!w) add('info', ['psu'], 'Nu am putut determina puterea sursei.');
-    else if (pw.known && w < pw.load) add('error', ['psu', 'gpu'], `Sursa de ${w} W e sub consumul estimat (~${pw.load} W).`);
+    else if (pw.known && w < pw.load) add('error', ['psu', 'gpu', 'cpu'], `Sursa de ${w} W e sub consumul estimat (~${pw.load} W).`);
     else if (pw.known && w < pw.rec) add('warn', ['psu', 'gpu'], `Sursa de ${w} W e sub recomandarea de ${pw.rec} W pentru acest build.`);
     else if (pw.known) add('ok', ['psu'], `Sursa de ${w} W acoperă recomandarea de ${pw.rec} W.`);
     if (x.case && A('case').has_psu) add('warn', ['psu', 'case'], 'Carcasa pare să vină deja cu sursă inclusă.');
   }
   if (x.cpu && !x.gpu && A('cpu').igpu === false) add('warn', ['cpu', 'gpu'], 'Procesorul nu are grafică integrată – ai nevoie de o placă video.');
-  if (x.cpu && !x.cooler && A('cpu').socket) add('info', ['cooler'], 'Nu ai ales cooler – verifică dacă procesorul vine cu unul în cutie.');
+  if (x.cpu && !x.cooler) add('info', ['cooler'], 'Nu ai ales cooler – verifică dacă procesorul vine cu unul în cutie.');
   return out;
 }
 
@@ -254,131 +237,272 @@ function power(x) {
   return { known: true, load, rec, cpuGuess: x.cpu && !cpuTdp };
 }
 
+/* ------------------------------------------------------------- pagina Build */
+
 function renderBuild() {
+  current = null;
   const x = picked();
-  const onlyCompat = $('#only-compat').checked;
-  $('#slots').innerHTML = SLOTS.map(([k, label]) => {
-    const p = x[k];
-    const n = Object.keys(parts[k] || {}).length;
-    let html = `<div class="slot" data-slot="${k}"><div class="slot-head"><span class="cat">${label}</span><div class="picked">` +
-      (p ? `<img alt="" src="${esc(safeUrl(p.img))}"><div><a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a><div>${chips(p.attrs)}</div></div>`
-         : `<span class="empty">${n ? 'nimic ales' : 'nicio căutare urmărită pentru categoria asta'}</span>`) +
-      `</div>${p ? `<span class="p">${esc(lei(cur(p)))}</span>` : ''}` +
-      `<button data-act="pick" ${n ? '' : 'disabled'}>${openSlot === k ? 'Închide' : p ? 'Schimbă' : 'Alege'}</button>` +
-      (p ? '<button data-act="remove" title="Scoate">✕</button>' : '') + '</div>';
-    if (openSlot === k) html += '<div class="picker"><input type="search" placeholder="caută după nume…"><ul></ul></div>';
-    return html + '</div>';
+  const rows = CATS.map(([k, one]) => {
+    const p = x[k], has = G[k] && Object.keys(G[k].items).length;
+    if (!p) {
+      return `<tr><td class="cat">${one}</td><td colspan="3">` +
+        (has ? `<a class="btn primary" href="#/alege/${k}">+ Alege ${one.toLowerCase()}</a>` : '<span class="muted">nicio căutare urmărită pentru categoria asta</span>') +
+        '</td><td></td></tr>';
+    }
+    const s = stats(p);
+    return `<tr><td class="cat">${one}</td>
+      <td><div class="sel"><img alt="" src="${esc(safeUrl(p.img))}"><div><a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
+        <div>${chips(p, k)}</div></div></div></td>
+      <td class="num"><span class="price">${esc(lei(s.cur))}</span>${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}</td>
+      <td class="num">${esc(lei(s.min))}<span class="sub">minim, ${dfmt(s.minDate)}</span></td>
+      <td class="num nowrap"><a class="btn" href="#/alege/${k}">Schimbă</a> <button data-act="remove" data-slot="${k}" title="Scoate din build">✕</button></td></tr>`;
   }).join('');
-  if (openSlot) fillPicker(onlyCompat);
 
   const total = Object.values(x).reduce((s, p) => s + cur(p), 0);
-  $('#total').textContent = lei(total);
   const pw = power(x);
-  $('#power').textContent = pw.known
-    ? `Consum estimat ~${pw.load} W · sursă recomandată ≥ ${pw.rec} W${pw.cpuGuess ? ' (TDP procesor necunoscut, presupus 95 W)' : ''}`
-    : '';
   const issues = check(build);
   const order = { error: 0, warn: 1, info: 2, ok: 3 };
   issues.sort((a, b) => order[a.level] - order[b.level]);
-  $('#issues').innerHTML = issues.map(i => `<li class="${i.level}">${esc(i.text)}</li>`).join('') ||
-    '<li class="info">Alege cel puțin două componente ca să verific compatibilitatea.</li>';
-  const hash = SLOTS.filter(([k]) => build[k]).map(([k]) => `${k}:${build[k]}`).join(',');
-  history.replaceState(null, '', hash ? '#build=' + hash : location.pathname + location.search);
-  try { localStorage.setItem('emag-build', hash); } catch { /* fără stocare */ }
+
+  $('#view').innerHTML = `<div class="build-grid"><div>
+      <div class="table-wrap"><table class="build"><thead><tr><th>Componentă</th><th>Alegere</th><th class="num">Preț</th><th class="num">Istoric</th><th></th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+      <div class="toolbar"><button data-act="share">Copiază link build</button><button data-act="clear">Golește build-ul</button></div>
+    </div><aside>
+      <div class="card"><div class="total-label">Total build (${Object.keys(x).length}/${CATS.length} piese)</div>
+        <div class="total">${esc(lei(total))}</div>
+        <div class="muted">${pw.known ? `Consum estimat ~${pw.load} W · sursă recomandată ≥ ${pw.rec} W${pw.cpuGuess ? ' (TDP procesor necunoscut, presupus 95 W)' : ''}` : ''}</div></div>
+      <div class="card"><h2>Compatibilitate</h2><ul id="issues">${
+        issues.map(i => `<li class="${i.level}">${esc(i.text)}</li>`).join('') ||
+        '<li class="info">Alege cel puțin două componente ca să verific compatibilitatea.</li>'}</ul></div>
+    </aside></div>`;
 }
 
-function fillPicker(onlyCompat) {
-  const slotEl = $(`.slot[data-slot="${openSlot}"]`);
-  const input = $('input', slotEl), ul = $('ul', slotEl);
-  const draw = () => {
-    const q = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    let list = Object.entries(parts[openSlot]).filter(([, p]) => p.listed)
-      .filter(([, p]) => q.every(w => p.name.toLowerCase().includes(w)))
-      .map(([pnk, p]) => ({
-        pnk, p,
-        bad: check({ ...build, [openSlot]: pnk }).some(i => i.level === 'error' && i.slots.includes(openSlot)),
-      }));
-    if (onlyCompat) list = list.filter(r => !r.bad);
-    list.sort((a, b) => cur(a.p) - cur(b.p));
-    const shown = list.slice(0, 150);
-    ul.innerHTML = shown.map(r =>
-      `<li data-pnk="${esc(r.pnk)}" class="${r.bad ? 'bad' : ''}"><span class="n">${esc(r.p.name)} ${chips(r.p.attrs)}</span>` +
-      `<span class="pp">${esc(lei(cur(r.p)))}</span></li>`).join('') +
-      (list.length > shown.length ? `<li class="bad">… încă ${list.length - shown.length}; restrânge căutarea</li>` : '') ||
-      '<li class="bad">Nimic compatibil / potrivit.</li>';
-  };
-  input.addEventListener('input', draw);
-  draw();
-  input.focus();
+const buildLink = () => {
+  const b = CATS.filter(([k]) => build[k]).map(([k]) => `${k}:${build[k]}`).join(',');
+  return location.href.split('#')[0] + '#/build' + (b ? '?b=' + b : '');
+};
+
+/* ------------------------------------------------- pagini de listă cu filtre */
+
+function getState(id) {
+  const s = listState[id] ||= {};
+  s.q ??= ''; s.pmin ??= ''; s.pmax ??= ''; s.sort ??= 'price'; s.sel ??= {};
+  s.fav ??= false; s.compat ??= true; s.gone ??= false;
+  return s;
 }
 
-function restoreBuild() {
-  let raw = (location.hash.match(/#build=(.*)/) || [])[1];
-  if (raw == null) { try { raw = localStorage.getItem('emag-build') || ''; } catch { raw = ''; } }
-  for (const pair of decodeURIComponent(raw).split(',')) {
-    const [k, pnk] = pair.split(':');
-    if (parts[k]?.[pnk]) build[k] = pnk;
+/** mode: 'pick' (alegi pentru build) | 'prices' | 'fav' */
+function renderList({ id, mode, title, items, cat, facets, head }) {
+  const st = getState(id);
+  current = { id, mode, items, cat, facets, st, limit: 100 };
+  if (mode === 'pick') {
+    for (const it of items) {
+      it.bad = check({ ...build, [cat]: it.pnk }).filter(i => i.level === 'error' && i.slots.includes(cat)).map(i => i.text);
+    }
   }
+  const listed = items.filter(it => it.p.listed);
+  const facetHtml = facets.map(f => {
+    const counts = new Map();
+    for (const it of listed) for (const v of vals(it.p, f)) counts.set(v, (counts.get(v) || 0) + 1);
+    if (counts.size < 2 && !(st.sel[f.key] || []).length) return '';
+    const entries = [...counts];
+    const numeric = entries.every(([v]) => typeof v === 'number');
+    entries.sort(numeric ? (a, b) => a[0] - b[0] : (a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
+    const sel = new Set(st.sel[f.key] || []);
+    return `<details class="facet" open><summary>${esc(f.label)}</summary><div class="facet-list">` +
+      entries.map(([v, n]) => `<label><input type="checkbox" data-facet="${esc(f.key)}" value="${esc(v)}" ${sel.has(String(v)) ? 'checked' : ''}> ` +
+        `<span>${esc(f.fmt(v))}</span><span class="cnt">${n}</span></label>`).join('') + '</div></details>';
+  }).join('');
+
+  $('#view').innerHTML = `${head || ''}
+    <div class="list-grid">
+      <aside class="filters card">
+        <div class="filter-head"><h2>Filtre</h2><button data-act="reset" class="link">resetează</button></div>
+        <label class="field">Caută în nume<input id="f-q" type="search" value="${esc(st.q)}" placeholder="ex: 5070 Ti, alb"></label>
+        <div class="field">Preț (lei)<div class="range"><input id="f-pmin" type="number" min="0" step="50" placeholder="min" value="${esc(st.pmin)}">
+          <span>–</span><input id="f-pmax" type="number" min="0" step="50" placeholder="max" value="${esc(st.pmax)}"></div></div>
+        ${mode === 'pick' ? `<label class="check"><input id="f-compat" type="checkbox" ${st.compat ? 'checked' : ''}> doar compatibile cu build-ul</label>` : ''}
+        ${mode !== 'fav' ? `<label class="check"><input id="f-fav" type="checkbox" ${st.fav ? 'checked' : ''}> doar favorite ★</label>` : ''}
+        ${mode !== 'pick' ? `<label class="check"><input id="f-gone" type="checkbox" ${st.gone ? 'checked' : ''}> și cele dispărute din listă</label>` : ''}
+        ${facetHtml}
+      </aside>
+      <div>
+        <div class="toolbar"><h2>${esc(title)}</h2><span id="summary" class="summary"></span>
+          <label class="sort">Sortare <select id="f-sort">
+            ${[['price', 'Preț crescător'], ['-price', 'Preț descrescător'], ['drop', 'Cea mai mare scădere'], ['vsmin', 'Cel mai aproape de minimul istoric'], ['name', 'Nume']]
+              .map(([v, l]) => `<option value="${v}" ${st.sort === v ? 'selected' : ''}>${l}</option>`).join('')}
+          </select></label></div>
+        <div class="table-wrap"><table id="products"><thead><tr><th></th><th></th><th>Produs</th><th class="num">Preț acum</th>
+          <th class="num">Minim</th><th class="num">Maxim</th><th>Evoluție</th><th></th></tr></thead><tbody></tbody></table></div>
+        <div id="more"></div>
+      </div>
+    </div>`;
+  drawRows();
 }
 
-/* --------------------------------------------------------------------- init */
+function drawRows() {
+  const { mode, items, facets, st, cat } = current;
+  const q = st.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const pmin = parseFloat(st.pmin), pmax = parseFloat(st.pmax);
+  const active = facets.map(f => [f, new Set(st.sel[f.key] || [])]).filter(([, s]) => s.size);
+  const rows = items.filter(it => {
+    const p = it.p;
+    if (!p.listed && (mode === 'pick' || (mode === 'prices' && !st.gone))) return false;
+    if (mode === 'pick' && st.compat && it.bad.length) return false;
+    if (mode !== 'fav' && st.fav && !favs.has(it.pnk)) return false;
+    const c = cur(p);
+    if (!isNaN(pmin) && c < pmin) return false;
+    if (!isNaN(pmax) && c > pmax) return false;
+    const n = p.name.toLowerCase();
+    if (!q.every(w => n.includes(w))) return false;
+    return active.every(([f, sel]) => vals(p, f).some(v => sel.has(String(v))));
+  }).map(it => ({ ...it, s: stats(it.p) }));
+  rows.sort({
+    'price': (a, b) => a.s.cur - b.s.cur,
+    '-price': (a, b) => b.s.cur - a.s.cur,
+    'drop': (a, b) => a.s.pct - b.s.pct || a.s.cur - b.s.cur,
+    'vsmin': (a, b) => (a.s.cur / a.s.min) - (b.s.cur / b.s.min) || a.s.cur - b.s.cur,
+    'name': (a, b) => a.p.name.localeCompare(b.p.name, 'ro'),
+  }[st.sort]);
+
+  const drops = rows.filter(r => r.s.delta < 0).length, ups = rows.filter(r => r.s.delta > 0).length;
+  $('#summary').innerHTML = `${rows.length} produse` +
+    (rows.length ? ` · de la <b>${esc(lei(Math.min(...rows.map(r => r.s.cur))))}</b>` : '') +
+    (drops ? ` · <span class="down">${drops} ieftiniri</span>` : '') + (ups ? ` · <span class="up">${ups} scumpiri</span>` : '');
+
+  const shown = rows.slice(0, current.limit);
+  $('#products tbody').innerHTML = shown.map(({ pnk, p, s, bad, gcat, glabel }) => {
+    const c = gcat ?? cat;
+    const change = s.prev == null ? ''
+      : `<span class="sub ${s.delta < 0 ? 'down' : 'up'}">${s.delta < 0 ? '▼' : '▲'} ${esc(lei(Math.abs(s.delta)))} (${s.pct.toFixed(1)}%) din ${dfmt(s.since)}</span>`;
+    let action = '';
+    if (mode === 'pick') action = `<button class="primary" data-act="add">${build[cat] === pnk ? 'Ales ✓' : 'Adaugă'}</button>`;
+    else if (c && CAT[c]) action = `<button data-act="add" data-cat="${c}" title="Pune în build la ${esc(CAT[c].one)}">${build[c] === pnk ? 'în build ✓' : '+ build'}</button>`;
+    let html = `<tr class="row${p.listed ? '' : ' gone'}${bad?.length ? ' bad' : ''}" data-pnk="${esc(pnk)}">
+      <td><button class="star${favs.has(pnk) ? ' on' : ''}" data-act="fav" title="Favorite">★</button></td>
+      <td><img loading="lazy" alt="" src="${esc(safeUrl(p.img))}"></td>
+      <td><a class="name" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
+        ${s.atMin ? '<span class="badge">minim istoric</span>' : ''}${p.listed ? '' : `<span class="badge off">dispărut din ${dfmt(p.last_seen)}</span>`}
+        <div>${glabel ? `<span class="chip cat">${esc(glabel)}</span>` : ''}${chips(p, c)}</div>
+        ${bad?.length ? `<div class="reason">${esc(bad.join(' '))}</div>` : ''}</td>
+      <td class="num"><span class="price">${esc(lei(s.cur))}</span>${change}</td>
+      <td class="num">${esc(lei(s.min))}<span class="sub">${dfmt(s.minDate)}</span></td>
+      <td class="num">${esc(lei(s.max))}<span class="sub">${dfmt(s.maxDate)}</span></td>
+      <td>${chart(p, 120, 36, false)}</td>
+      <td class="num">${action}</td></tr>`;
+    if (open.has(pnk)) html += detailRow(p, 8);
+    return html;
+  }).join('') || `<tr><td colspan="8" class="empty">${
+    mode === 'fav' ? 'Nu ai încă favorite. Apasă pe ★ lângă un produs din pagina de prețuri.' : 'Niciun produs nu se potrivește cu filtrele.'}</td></tr>`;
+  $('#more').innerHTML = rows.length > shown.length
+    ? `<button data-act="more">Arată încă 100 (${rows.length - shown.length} rămase)</button>` : '';
+}
+
+const entries = g => Object.entries(g.items).map(([pnk, p]) => ({ pnk, p }));
+
+function renderPick(cat) {
+  const g = G[cat];
+  if (!g || !CAT[cat]) return go('#/build');
+  renderList({
+    id: 'pick-' + cat, mode: 'pick', cat, items: entries(g), facets: FACETS[cat] || [],
+    title: 'Alege ' + CAT[cat].one.toLowerCase(),
+    head: '<div class="page-head"><a class="btn" href="#/build">← Înapoi la build</a></div>',
+  });
+}
+
+function renderPrices(key) {
+  const g = G[key] || G[store.get('emag-last', '')] || groups[0];
+  if (!g) throw new Error('Nu există încă date.');
+  store.set('emag-last', g.key);
+  const head = '<div class="page-head cats">' + groups.map(x =>
+    `<a class="pill${x === g ? ' active' : ''}" href="#/preturi/${esc(x.key)}">${esc(x.label)} <span class="cnt">${Object.values(x.items).filter(p => p.listed).length}</span></a>`).join('') + '</div>';
+  renderList({
+    id: 'prices-' + g.key, mode: 'prices', cat: g.cat, items: entries(g), facets: FACETS[g.cat] || [],
+    title: g.label, head,
+  });
+}
+
+function renderFavs() {
+  const items = [];
+  for (const g of groups) for (const [pnk, p] of Object.entries(g.items)) {
+    if (favs.has(pnk)) items.push({ pnk, p, gcat: g.cat, glabel: g.label });
+  }
+  renderList({ id: 'fav', mode: 'fav', cat: null, items, facets: [], title: 'Favorite' });
+}
+
+/* ---------------------------------------------------------- rutare și evenimente */
+
+const go = hash => { if (location.hash === hash) route(); else location.hash = hash; };
+
+function route() {
+  const [path, query] = (location.hash.replace(/^#\/?/, '') || 'build').split('?');
+  const [page, arg] = path.split('/');
+  const b = new URLSearchParams(query || '').get('b');
+  if (b != null) {
+    for (const k of Object.keys(build)) delete build[k];
+    for (const pair of b.split(',')) { const [k, pnk] = pair.split(':'); if (G[k]?.items[pnk]) build[k] = pnk; }
+    saveBuild();
+    history.replaceState(null, '', '#/build');
+  }
+  const tab = page === 'alege' ? 'build' : page;
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
+  window.scrollTo(0, 0);
+  if (page === 'alege') renderPick(arg);
+  else if (page === 'preturi') renderPrices(decodeURIComponent(arg || ''));
+  else if (page === 'favorite') renderFavs();
+  else renderBuild();
+}
+
+function readFilters() {
+  const st = current.st;
+  st.q = $('#f-q').value; st.pmin = $('#f-pmin').value; st.pmax = $('#f-pmax').value; st.sort = $('#f-sort').value;
+  if ($('#f-compat')) st.compat = $('#f-compat').checked;
+  if ($('#f-fav')) st.fav = $('#f-fav').checked;
+  if ($('#f-gone')) st.gone = $('#f-gone').checked;
+  st.sel = {};
+  document.querySelectorAll('[data-facet]:checked').forEach(c => (st.sel[c.dataset.facet] ||= []).push(c.value));
+  store.set('emag-filters', listState);
+  current.limit = 100;
+  drawRows();
+}
+
+function onClick(e) {
+  const btn = e.target.closest('[data-act]');
+  const act = btn?.dataset.act;
+  const row = e.target.closest('tr.row');
+  const pnk = row?.dataset.pnk;
+  if (act === 'remove') { delete build[btn.dataset.slot]; saveBuild(); renderBuild(); }
+  else if (act === 'clear') { for (const k of Object.keys(build)) delete build[k]; saveBuild(); renderBuild(); }
+  else if (act === 'share') {
+    navigator.clipboard.writeText(buildLink()).then(
+      () => { btn.textContent = 'Link copiat'; }, () => { prompt('Copiază linkul:', buildLink()); });
+  }
+  else if (act === 'reset') { listState[current.id] = {}; store.set('emag-filters', listState); route(); }
+  else if (act === 'more') { current.limit += 100; drawRows(); }
+  else if (act === 'fav' && pnk) {
+    favs.has(pnk) ? favs.delete(pnk) : favs.add(pnk);
+    saveFavs();
+    if (current.mode === 'fav') renderFavs(); else drawRows();
+  }
+  else if (act === 'add' && pnk) {
+    const cat = btn.dataset.cat || current.cat;
+    build[cat] = pnk; saveBuild();
+    go('#/build');
+  }
+  else if (row && !e.target.closest('a, button')) { open.has(pnk) ? open.delete(pnk) : open.add(pnk); drawRows(); }
+}
 
 async function init() {
   if (location.protocol === 'file:') throw new Error('Pagina nu poate citi datele dacă e deschisă direct din fișier. Pornește-o cu dublu-click pe start.cmd (se deschide la http://localhost:8765).');
-  const r = await fetch('data/index.json', { cache: 'no-cache' });
-  if (!r.ok) throw new Error('Nu există încă date. Rulează: python tracker/scrape.py');
-  state.index = await r.json();
-  $('#generated').textContent = 'Ultima citire: ' + state.index.generated;
-  $('#search-select').innerHTML = state.index.searches
-    .map(s => `<option value="${esc(s.id)}">${esc(s.name)} (${s.count})</option>`).join('');
-
-  for (const id of ['search-select', 'sort', 'only-drops', 'show-gone']) $('#' + id).addEventListener('change', renderPrices);
-  for (const id of ['q', 'pmin', 'pmax']) $('#' + id).addEventListener('input', renderPrices);
-  $('#products tbody').addEventListener('click', e => {
-    if (e.target.closest('a')) return;
-    const row = e.target.closest('tr.row');
-    if (!row) return;
-    const pnk = row.dataset.pnk;
-    state.open.has(pnk) ? state.open.delete(pnk) : state.open.add(pnk);
-    renderPrices();
-  });
-
-  let partsReady = null;
-  const showTab = async name => {
-    document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-    $('#prices').hidden = name !== 'prices';
-    $('#build').hidden = name !== 'build';
-    if (name === 'build') {
-      partsReady ||= loadParts().then(restoreBuild);
-      await partsReady;
-      renderBuild();
-    }
-  };
-  document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
-
-  $('#slots').addEventListener('click', e => {
-    const slot = e.target.closest('.slot')?.dataset.slot;
-    if (!slot) return;
-    const act = e.target.closest('button')?.dataset.act;
-    const li = e.target.closest('.picker li[data-pnk]');
-    if (act === 'pick') openSlot = openSlot === slot ? null : slot;
-    else if (act === 'remove') delete build[slot];
-    else if (li) { build[slot] = li.dataset.pnk; openSlot = null; }
-    else return;
-    renderBuild();
-  });
-  $('#only-compat').addEventListener('change', renderBuild);
-  $('#clear').addEventListener('click', () => { for (const k of Object.keys(build)) delete build[k]; openSlot = null; renderBuild(); });
-  $('#share').addEventListener('click', async e => {
-    try { await navigator.clipboard.writeText(location.href); e.target.textContent = 'Link copiat'; }
-    catch { e.target.textContent = 'Copiază din bara de adrese'; }
-    setTimeout(() => { e.target.textContent = 'Copiază link build'; }, 2000);
-  });
-
-  await renderPrices();
-  if (location.hash.startsWith('#build=')) showTab('build');
+  await loadAll();
+  saveFavs();
+  const view = $('#view');
+  view.addEventListener('click', onClick);
+  view.addEventListener('input', e => { if (current && e.target.closest('.filters')) readFilters(); });
+  view.addEventListener('change', e => { if (current && e.target.id === 'f-sort') readFilters(); });
+  window.addEventListener('hashchange', route);
+  route();
 }
 
-init().catch(err => {
-  $('main').innerHTML = `<p class="summary">${esc(err.message)}</p>`;
-});
+init().catch(err => { $('#view').innerHTML = `<p class="summary">${esc(err.message)}</p>`; });
