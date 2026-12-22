@@ -16,6 +16,7 @@ istoricul lor. Are și un configurator de PC care verifică dacă piesele alese 
   minim și maxim istoric, grafic de evoluție (click pe rând).
 - **Favorite** – apeși ★ pe orice produs și îl găsești în pagina Favorite; „doar favorite" merge și ca filtru.
   Favoritele, build-ul și filtrele se țin minte în browserul în care le-ai setat.
+  Butoanele „Exportă datele” / „Importă” din josul paginii le mută între browsere sau dispozitive.
 
 Verificările sunt deduse din titlul și specificațiile de pe eMAG, deci sunt orientative.
 

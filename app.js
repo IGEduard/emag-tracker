@@ -549,6 +549,61 @@ function onClick(e) {
   else if (row && !e.target.closest('a, button')) { open.has(pnk) ? open.delete(pnk) : open.add(pnk); drawRows(); }
 }
 
+/* ------------------------------------------------------------ export / import */
+
+function exportData() {
+  const data = { app: 'emag-tracker', version: 1, exported: new Date().toISOString(), build, favs: [...favs], filters: listState };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+  a.download = `emag-tracker-${today()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  $('#backup-msg').textContent = 'Fișier descărcat.';
+}
+
+/** Validează un fișier exportat; întoarce datele curățate sau aruncă o eroare cu mesaj. */
+function parseBackup(text) {
+  let d;
+  try { d = JSON.parse(text); } catch { throw new Error('Fișierul nu e un export valid.'); }
+  if (d?.app !== 'emag-tracker' || typeof d.build !== 'object' || !Array.isArray(d.favs)) throw new Error('Fișierul nu e un export eMAG Tracker.');
+  const b = {};
+  for (const [k, list] of Object.entries(d.build || {})) {
+    if (!CAT[k] || !Array.isArray(list)) continue;
+    const items = list.filter(e => e && typeof e.pnk === 'string')
+      .map(e => ({ pnk: e.pnk, q: Math.max(1, Math.min(20, parseInt(e.q) || 1)) }));
+    if (items.length) b[k] = CAT[k].multi ? items : items.slice(0, 1);
+  }
+  return {
+    build: b,
+    favs: d.favs.filter(x => typeof x === 'string'),
+    filters: d.filters && typeof d.filters === 'object' && !Array.isArray(d.filters) ? d.filters : {},
+  };
+}
+
+function applyBackup(d) {
+  for (const k of Object.keys(build)) delete build[k];
+  Object.assign(build, d.build);
+  favs.clear();
+  d.favs.forEach(x => favs.add(x));
+  for (const k of Object.keys(listState)) delete listState[k];
+  Object.assign(listState, d.filters);
+  saveBuild(); saveFavs(); store.set('emag-filters', listState);
+  route();
+}
+
+async function importData(file) {
+  const msg = $('#backup-msg');
+  try {
+    const d = parseBackup(await file.text());
+    const parts = Object.values(d.build).reduce((n, l) => n + l.length, 0);
+    if (!confirm(`Fișierul conține ${parts} piese în build și ${d.favs.length} favorite.\nÎnlocuiesc datele din acest browser cu ele?`)) return;
+    applyBackup(d);
+    msg.textContent = `Importat: ${parts} piese în build, ${d.favs.length} favorite.`;
+  } catch (err) {
+    msg.textContent = err.message;
+  }
+}
+
 async function init() {
   if (location.protocol === 'file:') throw new Error('Pagina nu poate citi datele dacă e deschisă direct din fișier. Pornește-o cu dublu-click pe start.cmd (se deschide la http://localhost:8765).');
   await loadAll();
@@ -558,6 +613,9 @@ async function init() {
   view.addEventListener('input', e => { if (current && e.target.closest('.filters')) readFilters(); });
   view.addEventListener('change', e => { if (current && e.target.id === 'f-sort') readFilters(); });
   window.addEventListener('hashchange', route);
+  $('#export').addEventListener('click', exportData);
+  $('#import').addEventListener('click', () => $('#import-file').click());
+  $('#import-file').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) importData(f); });
   route();
 }
 
