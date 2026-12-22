@@ -77,3 +77,7 @@ Pus în Task Scheduler o dată sau de două ori pe zi, istoricul se construieșt
 Workflow-ul din [.github/workflows/update.yml](.github/workflows/update.yml) a rămas doar cu pornire manuală.
 
 Scraperul face o cerere la ~2 secunde și se oprește dacă eMAG răspunde cu blocare; nu încearcă să o ocolească.
+
+## Altex
+
+Altex refuză citirea automată (HTTP 403), așa că nu îi citim prețurile. Lângă fiecare produs există doar un link „Caută pe Altex ↗”, care deschide căutarea lor cu numele modelului.

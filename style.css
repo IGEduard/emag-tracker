@@ -97,6 +97,7 @@ input[type=checkbox] { width: 16px; height: 16px; padding: 0; margin: 0; flex: n
 .seller { font-size: var(--fs-xs); color: var(--muted); margin-left: var(--s1); white-space: nowrap; }
 .seller.emag { color: var(--good); font-weight: 600; }
 .seller.noemag { color: var(--warn); }
+.shop-link { font-size: var(--fs-xs); margin-left: var(--s2); white-space: nowrap; }
 .toolbar .check { margin: 0; }
 .badge { display: inline-block; font-size: var(--fs-xs); font-weight: 600; padding: 1px 7px; border-radius: var(--radius-pill);
   margin-left: var(--s2); background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good); }

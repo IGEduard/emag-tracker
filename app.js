@@ -65,6 +65,9 @@ const emagPrice = p => (hasEmag(p) ? p.emag[p.emag.length - 1][1] : null);
 const SELLER = F('seller', 'Vândut de', v => v, false);
 for (const k of Object.keys(FACETS)) FACETS[k].unshift(SELLER);
 const facetsFor = cat => FACETS[cat] || [SELLER];
+// Altex nu permite citirea automată, deci doar un link de căutare pe care îl deschide utilizatorul
+const altexQuery = name => String(name || '').split(',')[0].replace(/[()\[\]"]/g, ' ').trim().split(/\s+/).slice(0, 9).join(' ');
+const altexLink = name => `<a class="shop-link" href="https://altex.ro/cauta/?q=${encodeURIComponent(altexQuery(name))}" target="_blank" rel="noopener noreferrer" title="Deschide căutarea pe altex.ro pentru acest model">Caută pe Altex ↗</a>`;
 function sellerTag(p) {
   const who = sellerOf(p);
   let out = who ? `<span class="seller${who === 'eMAG' ? ' emag' : ''}">vândut de ${esc(who)}</span>` : '';
@@ -318,7 +321,7 @@ function renderBuild() {
         : `<a class="btn" href="#/alege/${k}">Schimbă</a>`;
       return `<tr><td class="cat">${i ? '' : label}</td>
         <td><div class="sel"><img alt="" src="${esc(safeUrl(p.img))}"><div><a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
-          <div>${chips(p, k)}${sellerTag(p)}</div></div></div></td>
+          <div>${chips(p, k)}${sellerTag(p)}${altexLink(p.name)}</div></div></div></td>
         <td class="num"><span class="price">${esc(lei(s.cur * q))}</span>${q > 1 ? `<span class="sub">${q} × ${esc(lei(s.cur))}</span>` : ''}${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}</td>
         <td class="num">${esc(lei(s.min))}<span class="sub">minim, ${dfmt(s.minDate)}</span></td>
         <td class="num nowrap">${qty} <button data-act="remove" data-slot="${k}" data-pnk="${esc(pnk)}" title="Scoate din build">✕</button></td></tr>`;
@@ -467,7 +470,7 @@ function drawRows() {
       <td><img loading="lazy" alt="" src="${esc(safeUrl(p.img))}"></td>
       <td><a class="name" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
         ${s.atMin ? '<span class="badge">minim istoric</span>' : ''}${p.listed ? '' : `<span class="badge off">dispărut din ${dfmt(p.last_seen)}</span>`}
-        <div>${glabel ? `<span class="chip cat">${esc(glabel)}</span>` : ''}${chips(p, c)}${sellerTag(p)}</div>
+        <div>${glabel ? `<span class="chip cat">${esc(glabel)}</span>` : ''}${chips(p, c)}${sellerTag(p)}${altexLink(p.name)}</div>
         ${bad?.length ? `<div class="reason">${esc(bad.join(' '))}</div>` : ''}</td>
       <td class="num"><span class="price">${esc(lei(s.cur))}</span>${change}</td>
       <td class="num">${esc(lei(s.min))}<span class="sub">${dfmt(s.minDate)}</span></td>
@@ -738,7 +741,7 @@ async function renderRecs() {
             + (emag ? recOfferRow(k, emag, emagPrice(emag.p), '<span class="seller emag">vândut de eMAG</span>') : '<div class="muted">Fără ofertă eMAG acum.</div>');
         rows += `<div class="muted">${offers.length} ${offers.length === 1 ? 'ofertă' : 'oferte'} pentru acest model</div>`;
       }
-      return `<div class="rec"><div class="rec-head"><b>${esc(pick.label)}</b><span class="badge">${esc(pick.tier || '')}</span></div>
+      return `<div class="rec"><div class="rec-head"><b>${esc(pick.label)}</b><span class="badge">${esc(pick.tier || '')}</span>${altexLink(pick.label)}</div>
         <div class="rec-why">${esc(pick.why || '')}</div>${rows}</div>`;
     }).join('');
     const src = (c.sources || []).map(x => `<a href="${esc(/^https:\/\//.test(x.url || '') ? x.url : '')}" target="_blank" rel="noopener noreferrer">${esc(x.name)}</a>`).join(' · ');
