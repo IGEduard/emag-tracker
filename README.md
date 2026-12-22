@@ -18,7 +18,7 @@ istoricul lor. Are și un configurator de PC care verifică dacă piesele alese 
   e disponibil în toate listele.
 - **Preț eMAG** – pe lângă cea mai ieftină ofertă, se ține separat și prețul ofertei eMAG (cu istoricul
   ei). Comutatorul „doar oferte eMAG” folosește peste tot prețul eMAG și ascunde produsele fără ofertă eMAG.
-- **Exemple** – build-uri generate automat din prețurile curente (AMD + AMD și Intel + nVidia la 5.000,
+- **Exemple** – build-uri generate automat doar din produse vândute de eMAG, la prețurile curente (AMD + AMD și Intel + nVidia la 5.000,
   10.000 și 15.000 lei), care se pot pune în build cu un click. Bugetele, scorurile și mărcile acceptate
   sunt în tabelele din secțiunea „build-uri exemplu” din `app.js`.
 - **Favorite** – apeși ★ pe orice produs și îl găsești în pagina Favorite; „doar favorite" merge și ca filtru.

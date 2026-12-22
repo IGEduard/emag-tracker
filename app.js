@@ -547,11 +547,11 @@ function cpuKey(name) {
   return m ? 'U' + m[1] + (/K/i.test(m[2]) ? 'K' : '') : null;
 }
 
-/** Cele mai ieftine produse dintr-o categorie care trec un test, sortate după preț. */
+/** Produsele dintr-o categorie vândute de eMAG care trec un test, sortate după prețul eMAG. */
 function pool(cat, test) {
   return Object.entries(G[cat]?.items || {})
-    .filter(([, p]) => p.listed && !JUNK.test(p.name) && (!pref.emagOnly || hasEmag(p)) && test(p, p.attrs || {}))
-    .map(([pnk, p]) => ({ pnk, p, a: p.attrs || {}, price: cur(p) }))
+    .filter(([, p]) => p.listed && hasEmag(p) && !JUNK.test(p.name) && test(p, p.attrs || {}))
+    .map(([pnk, p]) => ({ pnk, p, a: p.attrs || {}, price: emagPrice(p) }))
     .sort((x, y) => x.price - y.price);
 }
 /** Păstrează doar cea mai ieftină ofertă pentru fiecare cheie (model). */
@@ -564,7 +564,7 @@ function cheapestBy(list, key) {
 function makeExample(platform, budget) {
   const big = budget >= 9000;
   const brandOk = cat => (p, a) => GOOD[cat].includes(a.brand);
-  const cpus = cheapestBy(pool('cpu', (p, a) => a.brand === platform.cpu && !a.bundle && a.socket && CPU_SCORE[cpuKey(p.name)] && cur(p) >= 250),
+  const cpus = cheapestBy(pool('cpu', (p, a) => a.brand === platform.cpu && !a.bundle && a.socket && CPU_SCORE[cpuKey(p.name)] && emagPrice(p) >= 250),
     it => cpuKey(it.p.name)).map(it => ({ ...it, score: CPU_SCORE[cpuKey(it.p.name)] }));
   const gpus = cheapestBy(pool('gpu', (p, a) => a.maker === platform.gpu && a.brand && GPU_SCORE[a.model]),
     it => it.a.model + '/' + (it.a.gb || '')).map(it => ({ ...it, score: GPU_SCORE[it.a.model] / 2 * (it.a.gb && it.a.gb <= 8 && it.a.model.includes('60 Ti') ? 0.92 : 1) }));
@@ -572,8 +572,8 @@ function makeExample(platform, budget) {
   const rams = pool('ram', (p, a) => brandOk('ram')(p, a) && a.ddr && !a.sodimm && (a.gb || 0) >= (big ? 32 : 16) && (a.ddr < 5 || !a.mhz || a.mhz >= 5200));
   const ssd = pool('storage', (p, a) => brandOk('storage')(p, a) && a.kind === 'SSD' && a.iface === 'NVMe' && (a.gb || 0) >= (big ? 960 : 480))[0];
   const psus = pool('psu', (p, a) => brandOk('psu')(p, a) && a.watts && a.cert);
-  const cases = pool('case', (p, a) => a.brand && a.forms && !a.has_psu && cur(p) >= 150);
-  const coolers = pool('cooler', (p, a) => brandOk('cooler')(p, a) && a.kind === 'Aer' && cur(p) >= (big ? 120 : 70));
+  const cases = pool('case', (p, a) => a.brand && a.forms && !a.has_psu && emagPrice(p) >= 150);
+  const coolers = pool('cooler', (p, a) => brandOk('cooler')(p, a) && a.kind === 'Aer' && emagPrice(p) >= (big ? 120 : 70));
   if (!ssd || !cases.length) return null;
 
   // partea fixă pentru un socket: placă de bază + RAM + carcasă + cooler, varianta cea mai ieftină.
@@ -637,13 +637,13 @@ function renderExamples() {
         <div class="muted">${ex.over ? `<span class="up">Nu încape în ${esc(leiShort(budget))} – acesta e cel mai ieftin build posibil.</span>` : `rămân ${esc(leiShort(budget - ex.total))} din buget`}
           · consum ~${pw.load} W${ex.issues.length ? ` · <span class="up">${ex.issues.length} probleme de compatibilitate</span>` : ''}</div>
         <table>${CATS.filter(([k]) => ex.parts[k]).map(([k, one]) => { const it = ex.parts[k]; return `<tr><td class="cat">${one}</td>
-          <td><a href="${esc(safeUrl(it.p.url))}" target="_blank" rel="noopener">${esc(it.p.name)}</a><div>${chips(it.p, k)}${sellerTag(it.p)}</div></td>
+          <td><a href="${esc(safeUrl(it.p.url))}" target="_blank" rel="noopener">${esc(it.p.name)}</a><div>${chips(it.p, k)}<span class="seller emag">vândut de eMAG</span></div></td>
           <td class="num">${esc(lei(it.price))}</td></tr>`; }).join('')}</table>
         <button class="primary" data-act="use-example" data-i="${i}">Pune în build</button></div>`;
     }).join('') + '</div>').join('');
-  $('#view').innerHTML = `<p class="summary">Build-uri generate automat din prețurile de acum${pref.emagOnly ? ', doar cu oferte eMAG' : ''}: perechea procesor + placă video
-    cu cel mai bun raport care încape în buget, iar restul pieselor cele mai ieftine de la mărci cunoscute. Sunt puncte de plecare – apasă „Pune în build” și schimbă ce vrei.
-    <label class="check inline"><input id="b-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG</label></p>${cards}`;
+  $('#view').innerHTML = `<p class="summary">Build-uri generate automat din prețurile de acum, <b>doar din produse vândute de eMAG</b>
+    (la prețul eMAG): perechea procesor + placă video cu cel mai bun raport care încape în buget, iar restul pieselor cele mai ieftine
+    de la mărci cunoscute. Sunt puncte de plecare – apasă „Pune în build” și schimbă ce vrei.</p>${cards}`;
 }
 
 /* ---------------------------------------------------------- rutare și evenimente */
@@ -718,6 +718,8 @@ function onClick(e) {
     const mine = CATS.some(([k]) => !CAT[k].optional && lines(k).length);
     if (ex && (!mine || confirm('Înlocuiesc piesele de bază din build-ul tău cu acest exemplu?'))) {
       Object.assign(build, JSON.parse(JSON.stringify(ex.build)));
+      pref.emagOnly = true;                      // exemplele sunt la prețuri eMAG; build-ul le arată la fel
+      store.set('emag-pref', pref);
       saveBuild(); go('#/build');
     }
   }
