@@ -20,10 +20,14 @@ const store = {
 const CATS = [
   ['cpu', 'Procesor', 'Procesoare'], ['cooler', 'Cooler procesor', 'Coolere'],
   ['motherboard', 'Placă de bază', 'Plăci de bază'], ['ram', 'Memorie RAM', 'Memorii RAM'],
-  ['storage', 'Stocare', 'SSD-uri'], ['gpu', 'Placă video', 'Plăci video'],
+  ['storage', 'Stocare', 'Stocare (SSD / HDD)', { multi: true }], ['gpu', 'Placă video', 'Plăci video'],
   ['case', 'Carcasă', 'Carcase'], ['psu', 'Sursă', 'Surse'],
+  ['fan', 'Ventilator carcasă', 'Ventilatoare', { multi: true, optional: true }],
+  ['monitor', 'Monitor', 'Monitoare', { multi: true, optional: true }],
+  ['mouse', 'Mouse', 'Mouse-uri', { optional: true }], ['keyboard', 'Tastatură', 'Tastaturi', { optional: true }],
 ];
-const CAT = Object.fromEntries(CATS.map(([k, one, many]) => [k, { one, many }]));
+// multi = poți pune mai multe bucăți / produse diferite; optional = nu intră la "build complet"
+const CAT = Object.fromEntries(CATS.map(([k, one, many, o]) => [k, { one, many, ...(o || {}) }]));
 
 const gbFmt = v => (v >= 1000 ? (v / 1000) + ' TB' : v + ' GB');
 const modern = v => /AM[45]|LGA1(700|851)/.test(v);
@@ -36,7 +40,12 @@ const FACETS = {
   ram: [BRAND, F('ddr', 'Tip', v => 'DDR' + v), F('gb', 'Capacitate totală', v => v + ' GB'),
     F('mhz', 'Frecvență', v => v + ' MHz'), F('kit', 'Kit')],
   gpu: [F('maker', 'Chipset', v => v, false), F('model', 'Model'), F('gb', 'Memorie', v => v + ' GB'), BRAND],
-  storage: [BRAND, F('iface', 'Interfață'), F('gb', 'Capacitate', gbFmt), F('form', 'Format')],
+  storage: [F('kind', 'Tip'), BRAND, F('iface', 'Interfață'), F('gb', 'Capacitate', gbFmt), F('form', 'Format')],
+  fan: [BRAND, F('size', 'Dimensiune', v => v + ' mm'), F('pack', 'Bucăți în pachet', v => (v === 1 ? '1 buc' : 'set de ' + v)), F('rgb', 'Iluminare', () => 'RGB')],
+  monitor: [BRAND, F('diag', 'Diagonală', v => v + '"'), F('res', 'Rezoluție'), F('hz', 'Rată de refresh', v => v + ' Hz'),
+    F('panel', 'Panou'), F('curved', 'Curbat', () => 'curbat')],
+  mouse: [BRAND, F('conn', 'Conectare'), F('gaming', 'Gaming', () => 'gaming')],
+  keyboard: [BRAND, F('conn', 'Conectare'), F('mech', 'Mecanică', () => 'mecanică'), F('gaming', 'Gaming', () => 'gaming')],
   psu: [BRAND, F('watts', 'Putere', v => v + ' W'), F('cert', 'Certificare', v => '80+ ' + v), F('modular', 'Modulară', () => 'modulară')],
   case: [BRAND, F('type', 'Tip'), F('forms', 'Format placă de bază')],
   cooler: [BRAND, F('kind', 'Răcire'), F('rad', 'Radiator', v => v + ' mm'), F('sockets', 'Socket')],
@@ -57,7 +66,18 @@ const chips = (p, cat) => (FACETS[cat] || []).filter(f => f.chip).map(f => {
 const groups = [];            // { key, label, cat, items: {pnk: p}, updated, url }
 const G = {};                 // key -> group
 const favs = new Set(store.get('emag-fav', []));
-const build = store.get('emag-build', {});   // categorie -> pnk
+const build = store.get('emag-build', {});   // categorie -> [{ pnk, q }]
+for (const k of Object.keys(build)) {         // formatul vechi era categorie -> pnk
+  const v = build[k];
+  build[k] = (Array.isArray(v) ? v : [v]).map(e => (typeof e === 'string' ? { pnk: e, q: 1 } : e)).filter(e => e && e.pnk);
+}
+const inBuild = (cat, pnk) => (build[cat] || []).some(e => e.pnk === pnk);
+function addToBuild(cat, pnk) {
+  if (!CAT[cat].multi) { build[cat] = [{ pnk, q: 1 }]; return; }
+  const list = build[cat] ||= [];
+  const e = list.find(x => x.pnk === pnk);
+  if (e) e.q++; else list.push({ pnk, q: 1 });
+}
 const listState = store.get('emag-filters', {});
 const open = new Set();
 let current = null;           // pagina de listă afișată acum
@@ -167,8 +187,11 @@ const GPU_POWER = {
 };
 const CASE_FITS = { 'E-ATX': ['E-ATX', 'ATX', 'mATX', 'ITX'], 'ATX': ['ATX', 'mATX', 'ITX'], 'mATX': ['mATX', 'ITX'], 'ITX': ['ITX'] };
 
+// prima piesă din fiecare categorie – pe ea se fac verificările de compatibilitate
 const picked = (b = build) => Object.fromEntries(
-  CATS.map(([k]) => [k, b[k] && G[k]?.items[b[k]]]).filter(([, v]) => v));
+  CATS.map(([k]) => [k, b[k]?.[0] && G[k]?.items[b[k][0].pnk]]).filter(([, v]) => v));
+// toate piesele din build care încă există în date
+const lines = k => (build[k] || []).map(e => ({ ...e, p: G[k]?.items[e.pnk] })).filter(e => e.p);
 
 function check(b) {
   const x = picked(b), out = [];
@@ -232,7 +255,8 @@ function power(x) {
   const gpuW = x.gpu ? (g ? g[0] : null) : 0;
   if (gpuW == null) return { known: false };
   const cpuW = Math.round((cpuTdp || 95) * 1.5);
-  const load = gpuW + cpuW + 80;
+  const extra = lines('fan').reduce((s, e) => s + e.q * (e.p.attrs?.pack || 1) * 4, 0) + lines('storage').reduce((s, e) => s + e.q * 8, 0);
+  const load = gpuW + cpuW + 80 + extra;
   const rec = Math.max(x.gpu?.attrs?.psu_rec || 0, g ? g[1] : 0, Math.ceil(load * 1.35 / 50) * 50);
   return { known: true, load, rec, cpuGuess: x.cpu && !cpuTdp };
 }
@@ -242,23 +266,32 @@ function power(x) {
 function renderBuild() {
   current = null;
   const x = picked();
+  let total = 0;
   const rows = CATS.map(([k, one]) => {
-    const p = x[k], has = G[k] && Object.keys(G[k].items).length;
-    if (!p) {
-      return `<tr><td class="cat">${one}</td><td colspan="3">` +
-        (has ? `<a class="btn primary" href="#/alege/${k}">+ Alege ${one.toLowerCase()}</a>` : '<span class="muted">nicio căutare urmărită pentru categoria asta</span>') +
+    const c = CAT[k], list = lines(k), has = G[k] && Object.keys(G[k].items).length;
+    const label = `${one}${c.optional ? '<span class="sub">opțional</span>' : ''}`;
+    if (!list.length) {
+      return `<tr><td class="cat">${label}</td><td colspan="3">` +
+        (has ? `<a class="btn${c.optional ? '' : ' primary'}" href="#/alege/${k}">+ Alege ${one.toLowerCase()}</a>` : '<span class="muted">nicio căutare urmărită pentru categoria asta</span>') +
         '</td><td></td></tr>';
     }
-    const s = stats(p);
-    return `<tr><td class="cat">${one}</td>
-      <td><div class="sel"><img alt="" src="${esc(safeUrl(p.img))}"><div><a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
-        <div>${chips(p, k)}</div></div></div></td>
-      <td class="num"><span class="price">${esc(lei(s.cur))}</span>${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}</td>
-      <td class="num">${esc(lei(s.min))}<span class="sub">minim, ${dfmt(s.minDate)}</span></td>
-      <td class="num nowrap"><a class="btn" href="#/alege/${k}">Schimbă</a> <button data-act="remove" data-slot="${k}" title="Scoate din build">✕</button></td></tr>`;
+    let html = list.map(({ pnk, q, p }, i) => {
+      const s = stats(p);
+      total += s.cur * q;
+      const qty = c.multi
+        ? `<span class="qty"><button data-act="qty" data-d="-1" data-slot="${k}" data-pnk="${esc(pnk)}" title="Mai puține">−</button><b>${q}</b><button data-act="qty" data-d="1" data-slot="${k}" data-pnk="${esc(pnk)}" title="Mai multe">+</button></span>`
+        : `<a class="btn" href="#/alege/${k}">Schimbă</a>`;
+      return `<tr><td class="cat">${i ? '' : label}</td>
+        <td><div class="sel"><img alt="" src="${esc(safeUrl(p.img))}"><div><a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
+          <div>${chips(p, k)}</div></div></div></td>
+        <td class="num"><span class="price">${esc(lei(s.cur * q))}</span>${q > 1 ? `<span class="sub">${q} × ${esc(lei(s.cur))}</span>` : ''}${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}</td>
+        <td class="num">${esc(lei(s.min))}<span class="sub">minim, ${dfmt(s.minDate)}</span></td>
+        <td class="num nowrap">${qty} <button data-act="remove" data-slot="${k}" data-pnk="${esc(pnk)}" title="Scoate din build">✕</button></td></tr>`;
+    }).join('');
+    if (c.multi) html += `<tr class="addmore"><td></td><td colspan="4"><a class="btn" href="#/alege/${k}">+ Mai adaugă ${one.toLowerCase()}</a></td></tr>`;
+    return html;
   }).join('');
 
-  const total = Object.values(x).reduce((s, p) => s + cur(p), 0);
   const pw = power(x);
   const issues = check(build);
   const order = { error: 0, warn: 1, info: 2, ok: 3 };
@@ -269,7 +302,7 @@ function renderBuild() {
       <tbody>${rows}</tbody></table></div>
       <div class="toolbar"><button data-act="share">Copiază link build</button><button data-act="clear">Golește build-ul</button></div>
     </div><aside>
-      <div class="card"><div class="total-label">Total build (${Object.keys(x).length}/${CATS.length} piese)</div>
+      <div class="card"><div class="total-label">Total build (${CATS.filter(([k]) => !CAT[k].optional && lines(k).length).length}/${CATS.filter(([k]) => !CAT[k].optional).length} piese de bază)</div>
         <div class="total">${esc(lei(total))}</div>
         <div class="muted">${pw.known ? `Consum estimat ~${pw.load} W · sursă recomandată ≥ ${pw.rec} W${pw.cpuGuess ? ' (TDP procesor necunoscut, presupus 95 W)' : ''}` : ''}</div></div>
       <div class="card"><h2>Compatibilitate</h2><ul id="issues">${
@@ -279,7 +312,8 @@ function renderBuild() {
 }
 
 const buildLink = () => {
-  const b = CATS.filter(([k]) => build[k]).map(([k]) => `${k}:${build[k]}`).join(',');
+  const b = CATS.filter(([k]) => build[k]?.length)
+    .map(([k]) => `${k}:` + build[k].map(e => e.pnk + (e.q > 1 ? '*' + e.q : '')).join('~')).join(',');
   return location.href.split('#')[0] + '#/build' + (b ? '?b=' + b : '');
 };
 
@@ -298,7 +332,7 @@ function renderList({ id, mode, title, items, cat, facets, head }) {
   current = { id, mode, items, cat, facets, st, limit: 100 };
   if (mode === 'pick') {
     for (const it of items) {
-      it.bad = check({ ...build, [cat]: it.pnk }).filter(i => i.level === 'error' && i.slots.includes(cat)).map(i => i.text);
+      it.bad = check({ ...build, [cat]: [{ pnk: it.pnk, q: 1 }] }).filter(i => i.level === 'error' && i.slots.includes(cat)).map(i => i.text);
     }
   }
   const listed = items.filter(it => it.p.listed);
@@ -377,8 +411,8 @@ function drawRows() {
     const change = s.prev == null ? ''
       : `<span class="sub ${s.delta < 0 ? 'down' : 'up'}">${s.delta < 0 ? '▼' : '▲'} ${esc(lei(Math.abs(s.delta)))} (${s.pct.toFixed(1)}%) din ${dfmt(s.since)}</span>`;
     let action = '';
-    if (mode === 'pick') action = `<button class="primary" data-act="add">${build[cat] === pnk ? 'Ales ✓' : 'Adaugă'}</button>`;
-    else if (c && CAT[c]) action = `<button data-act="add" data-cat="${c}" title="Pune în build la ${esc(CAT[c].one)}">${build[c] === pnk ? 'în build ✓' : '+ build'}</button>`;
+    if (mode === 'pick') action = `<button class="primary" data-act="add">${inBuild(cat, pnk) ? (CAT[cat].multi ? 'În build ✓ (+1)' : 'Ales ✓') : 'Adaugă'}</button>`;
+    else if (c && CAT[c]) action = `<button data-act="add" data-cat="${c}" title="Pune în build la ${esc(CAT[c].one)}">${inBuild(c, pnk) ? 'în build ✓' : '+ build'}</button>`;
     let html = `<tr class="row${p.listed ? '' : ' gone'}${bad?.length ? ' bad' : ''}" data-pnk="${esc(pnk)}">
       <td><button class="star${favs.has(pnk) ? ' on' : ''}" data-act="fav" title="Favorite">★</button></td>
       <td><img loading="lazy" alt="" src="${esc(safeUrl(p.img))}"></td>
@@ -441,7 +475,13 @@ function route() {
   const b = new URLSearchParams(query || '').get('b');
   if (b != null) {
     for (const k of Object.keys(build)) delete build[k];
-    for (const pair of b.split(',')) { const [k, pnk] = pair.split(':'); if (G[k]?.items[pnk]) build[k] = pnk; }
+    for (const pair of b.split(',')) {
+      const [k, list] = pair.split(':');
+      if (!CAT[k] || !list) continue;
+      const items = list.split('~').map(x => { const [pnk, q] = x.split('*'); return { pnk, q: Math.max(1, Math.min(20, parseInt(q) || 1)) }; })
+        .filter(e => G[k]?.items[e.pnk]);
+      if (items.length) build[k] = CAT[k].multi ? items : items.slice(0, 1);
+    }
     saveBuild();
     history.replaceState(null, '', '#/build');
   }
@@ -472,7 +512,15 @@ function onClick(e) {
   const act = btn?.dataset.act;
   const row = e.target.closest('tr.row');
   const pnk = row?.dataset.pnk;
-  if (act === 'remove') { delete build[btn.dataset.slot]; saveBuild(); renderBuild(); }
+  if (act === 'remove') {
+    build[btn.dataset.slot] = (build[btn.dataset.slot] || []).filter(e => e.pnk !== btn.dataset.pnk);
+    saveBuild(); renderBuild();
+  }
+  else if (act === 'qty') {
+    const e = (build[btn.dataset.slot] || []).find(x => x.pnk === btn.dataset.pnk);
+    if (e) e.q = Math.max(1, Math.min(20, e.q + Number(btn.dataset.d)));
+    saveBuild(); renderBuild();
+  }
   else if (act === 'clear') { for (const k of Object.keys(build)) delete build[k]; saveBuild(); renderBuild(); }
   else if (act === 'share') {
     navigator.clipboard.writeText(buildLink()).then(
@@ -487,7 +535,7 @@ function onClick(e) {
   }
   else if (act === 'add' && pnk) {
     const cat = btn.dataset.cat || current.cat;
-    build[cat] = pnk; saveBuild();
+    addToBuild(cat, pnk); saveBuild();
     go('#/build');
   }
   else if (row && !e.target.closest('a, button')) { open.has(pnk) ? open.delete(pnk) : open.add(pnk); drawRows(); }

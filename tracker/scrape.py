@@ -230,12 +230,20 @@ Jonsbo Logic iBOX Natec Apacer Netac Intenso Mushkin Lenovo HP Dell Acer Biwin S
 Gembird Tracer Cougar Silicon Super Yeston Maxsun Manli Leadtek Matrox AFOX Sparkle Acer Colorful ASUSTOR
 Dahua Emtec Kingmax Integral Philips Platinet Maxtor Tacens Mars Rampage Inaza Frontier Segotep Scythe
 Alphacool EKWB EK Valkyrie Ocypus Tryx Hyte Geometric APNX Okinos Zalman SAMA Qube Bitfenix Raijintek
-Delock Supermicro Orico Addlink Nextorage Solidigm PNY Ediloca Fanxiang Twinmos""".split()
+Delock Supermicro Orico Addlink Nextorage Solidigm PNY Ediloca Fanxiang Twinmos
+Logitech Razer SteelSeries HyperX Glorious Trust A4Tech Bloody Genius Microsoft Apple Keychron Royal
+Hama Tellur LG AOC BenQ iiyama ViewSonic Xiaomi Huawei KOORUI Havit Rapoo Canyon Roccat Zowie Endgame
+Pulsar Lamzu Ducky Akko Aula Womier Epomaker Delux Ugreen Kruger T-Dagger Onikuma Ajazz VGN Darmoshark
+Logilink TCL White Dareu Motospeed Machenike Newmen Cherry Fantech Wesdar Krom Mad Savio Defender Sven
+Synology Noctua Thermalright Fudisenn Upsiren Tecware EZDIY Uphere Novonest AGON Alienware Philips
+Hisense Thomson Nilox Fujitsu Eizo NEC Sharp Lenovo Legion Titanwolf Speedlink Esperanza Omega""".split()
 BRAND_FIX = {"be": "be quiet!", "Cooler": "Cooler Master", "Fractal": "Fractal Design", "Lian": "Lian Li",
              "Western": "WD", "A-Data": "ADATA", "Team": "TeamGroup", "Silicon": "Silicon Power",
-             "Super": "Super Flower", "Hynix": "SK Hynix", "EK": "EKWB"}
+             "Super": "Super Flower", "Hynix": "SK Hynix", "EK": "EKWB",
+             "Royal": "Royal Kludge", "White": "White Shark", "Endgame": "Endgame Gear", "Mad": "Mad Catz", "AGON": "AOC"}
 BRAND_NEXT = {"be": "quiet", "Cooler": "master", "Fractal": "design", "Lian": "li", "Western": "digital",
-              "Silicon": "power", "Super": "flower", "Team": "group"}
+              "Silicon": "power", "Super": "flower", "Team": "group",
+              "Royal": "kludge", "White": "shark", "Endgame": "gear", "Mad": "catz"}
 
 
 def find_brand(name: str) -> str | None:
@@ -412,13 +420,60 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
         if "M.2" in t or "M2 " in t:
             a["m2"] = True
             a["form"] = "M.2"
-        elif "2.5" in t:
+        elif "2.5" in t or "2,5" in t:
             a["form"] = '2.5"'
+        elif "3.5" in t or "3,5" in t:
+            a["form"] = '3.5"'
+        nu = name.upper()
+        a["kind"] = "SSD" if ("SSD" in nu or "SOLID" in nu or "NVME" in nu) else ("HDD" if re.search(r"HDD|HARD", nu) else "SSD")
+        if re.search(r"\bUSB|EXTERN|PORTABIL", nu):
+            a["kind"] += " extern"
         m = re.search(r"(\d+(?:[.,]\d+)?)\s*(TB|GB)\b", name, re.I)
         if m:
             v = float(m.group(1).replace(",", "."))
             a["gb"] = int(v * 1000) if m.group(2).upper() == "TB" else int(v)
+    elif category == "fan":
+        m = re.search(r"\b(80|92|120|140|200)\s*mm", name, re.I) or re.search(r"(?<!\d)(120|140)(?!\d)", name)
+        if m:
+            a["size"] = int(m.group(1))
+        m = re.search(r"(?:set|kit|pachet)\s*(?:de\s*)?(\d)|(\d)\s*(?:x\s*1[24]0|buc|in\s*1|-?pack|ventilatoare)", name, re.I)
+        n = int(next(g for g in m.groups() if g)) if m else 1
+        a["pack"] = n if 1 <= n <= 9 else 1
+        if re.search(r"RGB", name, re.I):
+            a["rgb"] = True
+    elif category == "monitor":
+        m = re.search(r"(\d{2}(?:[.,]\d{1,2})?)\s*(?:''|\"|\u201d|\u2033|inch|inci|-inch)", name, re.I)
+        if m:
+            d = float(m.group(1).replace(",", "."))
+            if 15 <= d <= 65:
+                a["diag"] = round(d) if abs(d - round(d)) < 0.26 else d
+        n = name.upper().replace("\u00d7", "X").replace(" X ", "X")
+        for rx, label in ((r"5120X1440|DQHD", "DQHD 5120x1440"), (r"3440X1440|UWQHD", "UWQHD 3440x1440"),
+                          (r"3840X2160|\b4K\b|\bUHD\b", "4K"), (r"2560X1440|QHD|\b2K\b|1440P", "QHD 1440p"),
+                          (r"2560X1080", "UWFHD 2560x1080"), (r"1920X1200|WUXGA", "WUXGA 1920x1200"),
+                          (r"1920X1080|FULL\s*HD|\bFHD\b|1080P", "Full HD")):
+            if re.search(rx, n):
+                a["res"] = label
+                break
+        hz = [int(x) for x in re.findall(r"(\d{2,3})\s*Hz", name, re.I)]
+        if hz:
+            a["hz"] = max(hz)
+        m = re.search(r"\b(QD-OLED|OLED|IPS|VA|TN)\b", name, re.I)
+        if m:
+            a["panel"] = m.group(1).upper()
+        if re.search(r"curbat|curved", name, re.I):
+            a["curved"] = True
+    elif category in ("mouse", "keyboard"):
+        wl = re.search(r"wireless|fara fir|f\u0103r\u0103 fir|bluetooth|2[.,]4\s*g", name, re.I)
+        a["conn"] = "Wireless" if wl else "Cu fir"
+        if re.search(r"gaming", name, re.I):
+            a["gaming"] = True
+        if category == "keyboard" and re.search(r"mecanic", name, re.I):
+            a["mech"] = True
     return a
+
+
+SPEC_CATS = {"cpu", "motherboard", "ram", "gpu", "storage", "psu", "case", "cooler"}
 
 
 # ----------------------------------------------------------------------- stocare
@@ -523,8 +578,8 @@ def main() -> int:
         # specificatii pentru produsele noi (o singura data per produs)
         cat = s.get("category")
         spec_path = DATA / "specs" / f"{s['id']}.json"
-        cache = load(spec_path) if cat else {}
-        if run and cat and not blocked:
+        cache = load(spec_path) if cat in SPEC_CATS else {}
+        if run and cat in SPEC_CATS and not blocked:
             todo = [
                 (pnk, p) for pnk, p in doc.get("products", {}).items()
                 if p.get("listed") and pnk not in cache and p.get("url")

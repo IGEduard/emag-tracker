@@ -57,6 +57,41 @@
       "category": "cooler",
       "url": "https://www.emag.ro/coolere_procesor/stoc/c",
       "max_pages": 6
+    },
+    {
+      "id": "hdd",
+      "name": "Hard disk-uri",
+      "category": "storage",
+      "url": "https://www.emag.ro/hard_disk-uri/stoc/c",
+      "max_pages": 4
+    },
+    {
+      "id": "ventilatoare",
+      "name": "Ventilatoare carcasă",
+      "category": "fan",
+      "url": "https://www.emag.ro/ventilatoare-pc/stoc/c",
+      "max_pages": 6
+    },
+    {
+      "id": "monitoare",
+      "name": "Monitoare",
+      "category": "monitor",
+      "url": "https://www.emag.ro/monitoare-lcd-led/stoc/c",
+      "max_pages": 6
+    },
+    {
+      "id": "mouse",
+      "name": "Mouse-uri",
+      "category": "mouse",
+      "url": "https://www.emag.ro/mouse/stoc/c",
+      "max_pages": 6
+    },
+    {
+      "id": "tastaturi",
+      "name": "Tastaturi",
+      "category": "keyboard",
+      "url": "https://www.emag.ro/tastaturi/stoc/c",
+      "max_pages": 6
     }
   ]
 }

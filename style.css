@@ -96,6 +96,11 @@ tr.detail td { background: var(--bg); }
 .build-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; }
 table.build td { padding: 12px 10px; }
 table.build td.cat { font-weight: 700; white-space: nowrap; width: 150px; }
+.qty { display: inline-flex; align-items: center; gap: 6px; }
+.qty button { padding: 4px 9px; }
+.qty b { min-width: 18px; text-align: center; }
+tr.addmore td { padding-top: 4px; padding-bottom: 10px; }
+table.build td.cat .sub { font-weight: 400; }
 .sel { display: flex; gap: 10px; align-items: center; }
 .total-label { color: var(--muted); font-size: 12px; }
 .total { font-size: 28px; font-weight: 800; }

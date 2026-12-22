@@ -5,7 +5,9 @@ istoricul lor. Are și un configurator de PC care verifică dacă piesele alese 
 
 ## Ce face
 
-- **Build PC** – lista de piese (procesor, cooler, placă de bază, RAM, stocare, placă video, carcasă, sursă).
+- **Build PC** – lista de piese (procesor, cooler, placă de bază, RAM, stocare, placă video, carcasă, sursă)
+  plus opționale: ventilatoare, monitor, mouse, tastatură. La stocare, ventilatoare și monitor poți pune
+  mai multe produse și mai multe bucăți din același produs.
   Apeși pe „Alege…" la o piesă și ajungi pe o pagină cu filtre (marcă, socket, model, capacitate, preț…);
   alegi una cu „Adaugă" și te întorci la listă. Implicit vezi doar piesele compatibile cu ce ai ales deja.
   Pagina arată totalul, consumul estimat și verificările: socket procesor ↔ placă de bază, DDR4/DDR5,
@@ -20,14 +22,16 @@ Verificările sunt deduse din titlul și specificațiile de pe eMAG, deci sunt o
 ## Ce produse urmărește
 
 [config.json](config.json) are câte o intrare pentru fiecare categorie: toate plăcile video în stoc și
-primele 6 pagini (cele mai populare) din celelalte categorii. Poți mări `max_pages` sau adăuga orice
-alt link de listare de pe emag.ro:
+primele 4–6 pagini (cele mai populare) din celelalte: procesoare, plăci de bază, memorii, SSD-uri,
+hard disk-uri, surse, carcase, coolere, ventilatoare, monitoare, mouse-uri, tastaturi. Poți mări
+`max_pages` sau adăuga orice alt link de listare de pe emag.ro:
 
 ```json
-{ "id": "monitoare", "name": "Monitoare", "url": "https://www.emag.ro/monitoare-lcd-led/stoc/c", "max_pages": 5 }
+{ "id": "casti", "name": "Căști", "url": "https://www.emag.ro/<categorie>/stoc/c", "max_pages": 5 }
 ```
 
-`category` (`cpu`, `motherboard`, `ram`, `gpu`, `storage`, `psu`, `case`, `cooler`) pune produsele și în
+`category` (`cpu`, `motherboard`, `ram`, `gpu`, `storage`, `psu`, `case`, `cooler`, `fan`, `monitor`,
+`mouse`, `keyboard`) pune produsele și în
 configurator. Fără `category`, intrarea apare doar la prețuri.
 
 ## Rulare
