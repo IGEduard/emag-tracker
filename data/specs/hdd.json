@@ -1,0 +1,8 @@
+{
+ "D1CMT72BM": {"Capacitate":"6 TB"},
+ "D1D17JMBM": {"Viteza de rotatie (rpm)":"7200 rpm","Buffer":"256 MB","Interfata":"SATA III","Dimensiuni (W x D x H)":"101.85 x 146.99 x 26.11 mm","Format":"3.5 inch","Rata de transfer SATA":"600 MB/s","Greutate":"690 g"},
+ "DHQJPK2BM": {"Capacitate":"4 TB","Viteza de rotatie (rpm)":"5400 rpm","Buffer":"128 MB","Interfata":"SATA III","Dimensiuni (W x D x H)":"147 x 101.6 x 26.1 mm","Format":"3.5 inch","Greutate":"548 g"},
+ "DL94M1BBM": {"Capacitate":"1 TB","Viteza de rotatie (rpm)":"5400 rpm"},
+ "DQ6L42MBM": {"Capacitate":"16 TB","Viteza de rotatie (rpm)":"7200 rpm","Buffer":"512 MB","Interfata":"SATA III","Dimensiuni (W x D x H)":"101.6 x 147 x 26.1","Format":"3.5\"","Rata de transfer SATA":"750 MB/s","Greutate":"690 g"},
+ "DQLTZY2BM": {"Capacitate":"1 TB","Viteza de rotatie (rpm)":"7200 rpm","Buffer":"256 MB","Interfata":"SATA","Dimensiuni (W x D x H)":"101 x 146 x 26 mm","Format":"3.5","Rata de transfer SATA":"750 MB/s","Greutate":"490 g"}
+}

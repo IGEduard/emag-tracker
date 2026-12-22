@@ -1,109 +1,109 @@
 {
- "generated": "2026-12-22 14:32",
+ "generated": "2026-12-22 15:00",
  "searches": [
   {
    "id": "placi-video",
    "name": "Plăci video",
    "category": "gpu",
    "url": "https://www.emag.ro/placi_video/stoc/c",
-   "updated": "2026-12-22 14:17",
-   "count": 776
+   "updated": "2026-12-22 15:00",
+   "count": 727
   },
   {
    "id": "procesoare",
    "name": "Procesoare",
    "category": "cpu",
    "url": "https://www.emag.ro/procesoare/stoc/c",
-   "updated": "2026-12-22 14:17",
-   "count": 360
+   "updated": "2026-12-22 15:00",
+   "count": 353
   },
   {
    "id": "placi-de-baza",
    "name": "Plăci de bază",
    "category": "motherboard",
    "url": "https://www.emag.ro/placi_baza/stoc/c",
-   "updated": "2026-12-22 14:17",
-   "count": 358
+   "updated": "2026-12-22 15:00",
+   "count": 416
   },
   {
    "id": "memorii",
    "name": "Memorii RAM",
    "category": "ram",
    "url": "https://www.emag.ro/memorii/stoc/c",
-   "updated": "2026-12-22 14:17",
-   "count": 360
+   "updated": "2026-12-22 15:00",
+   "count": 370
   },
   {
    "id": "ssd",
    "name": "SSD-uri",
    "category": "storage",
    "url": "https://www.emag.ro/solid-state_drive_ssd_/stoc/c",
-   "updated": "2026-12-22 14:17",
-   "count": 359
+   "updated": "2026-12-22 15:00",
+   "count": 356
   },
   {
    "id": "surse",
    "name": "Surse",
    "category": "psu",
    "url": "https://www.emag.ro/surse-pc/stoc/c",
-   "updated": "2026-12-22 14:17",
-   "count": 360
+   "updated": "2026-12-22 15:00",
+   "count": 392
   },
   {
    "id": "carcase",
    "name": "Carcase",
    "category": "case",
    "url": "https://www.emag.ro/carcase/stoc/c",
-   "updated": "2026-12-22 14:17",
-   "count": 359
+   "updated": "2026-12-22 15:00",
+   "count": 423
   },
   {
    "id": "coolere",
    "name": "Coolere procesor",
    "category": "cooler",
    "url": "https://www.emag.ro/coolere_procesor/stoc/c",
-   "updated": "2026-12-22 14:17",
-   "count": 360
+   "updated": "2026-12-22 15:00",
+   "count": 461
   },
   {
    "id": "hdd",
    "name": "Hard disk-uri",
    "category": "storage",
    "url": "https://www.emag.ro/hard_disk-uri/stoc/c",
-   "updated": "2026-12-22 14:30",
-   "count": 225
+   "updated": "2026-12-22 15:00",
+   "count": 228
   },
   {
    "id": "ventilatoare",
    "name": "Ventilatoare carcasă",
    "category": "fan",
    "url": "https://www.emag.ro/ventilatoare-pc/stoc/c",
-   "updated": "2026-12-22 14:31",
-   "count": 282
+   "updated": "2026-12-22 15:00",
+   "count": 525
   },
   {
    "id": "monitoare",
    "name": "Monitoare",
    "category": "monitor",
    "url": "https://www.emag.ro/monitoare-lcd-led/stoc/c",
-   "updated": "2026-12-22 14:31",
-   "count": 301
+   "updated": "2026-12-22 15:00",
+   "count": 455
   },
   {
    "id": "mouse",
    "name": "Mouse-uri",
    "category": "mouse",
    "url": "https://www.emag.ro/mouse/stoc/c",
-   "updated": "2026-12-22 14:31",
-   "count": 341
+   "updated": "2026-12-22 15:00",
+   "count": 413
   },
   {
    "id": "tastaturi",
    "name": "Tastaturi",
    "category": "keyboard",
    "url": "https://www.emag.ro/tastaturi/stoc/c",
-   "updated": "2026-12-22 14:32",
-   "count": 335
+   "updated": "2026-12-22 15:00",
+   "count": 340
   }
  ]
 }
