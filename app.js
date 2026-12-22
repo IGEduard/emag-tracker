@@ -535,6 +535,7 @@ const GOOD = {
   psu: ['Corsair', 'Seasonic', 'be quiet!', 'Cooler Master', 'Thermaltake', 'DeepCool', 'MSI', 'ASUS', 'Gigabyte', 'FSP', 'Chieftec', 'Enermax', 'NZXT', 'Antec', 'Endorfy', 'Montech', 'SilverStone', 'Super Flower', 'XPG', 'Sharkoon', 'Zalman'],
   cooler: ['Arctic', 'Thermalright', 'DeepCool', 'Noctua', 'be quiet!', 'Cooler Master', 'Endorfy', 'ID-Cooling', 'Corsair', 'Zalman', 'Thermaltake', 'Montech'],
 };
+const DDR5_FROM = 14000;   // de la ce buget exemplele cer obligatoriu memorie DDR5
 const ENTRY_CHIPSET = /^(A320|A520|A620|H410|H510|H610|H810)$/;
 const JUNK = /resigilat|refurbished|second[\s-]?hand|reconditionat|laptop|server|\bECC\b|RDIMM|registered|\bset\b|\bkit placa/i;
 
@@ -570,7 +571,9 @@ function makeExample(platform, budget) {
     it => it.a.model + '/' + (it.a.gb || '')).map(it => ({ ...it, score: GPU_SCORE[it.a.model] / 2 * (it.a.gb && it.a.gb <= 8 && it.a.model.includes('60 Ti') ? 0.92 : 1) }));
   const mobos = pool('motherboard', (p, a) => brandOk('motherboard')(p, a) && a.socket && a.ddr);
   const rams = pool('ram', (p, a) => brandOk('ram')(p, a) && a.ddr && !a.sodimm && (a.gb || 0) >= (big ? 32 : 16) && (a.ddr < 5 || !a.mhz || a.mhz >= 5200));
-  const ssd = pool('storage', (p, a) => brandOk('storage')(p, a) && a.kind === 'SSD' && a.iface === 'NVMe' && (a.gb || 0) >= (big ? 960 : 480))[0];
+  const ssds = pool('storage', (p, a) => brandOk('storage')(p, a) && a.kind === 'SSD' && a.iface === 'NVMe' && (a.gb || 0) >= 480);
+  const ssd = ssds.find(x => x.a.gb >= (big ? 960 : 480));
+  const ddrChoices = budget >= DDR5_FROM ? [5] : [4, 5];        // la bugete mari, doar platforme DDR5
   const psus = pool('psu', (p, a) => brandOk('psu')(p, a) && a.watts && a.cert);
   const cases = pool('case', (p, a) => a.brand && a.forms && !a.has_psu && emagPrice(p) >= 150);
   const coolers = pool('cooler', (p, a) => brandOk('cooler')(p, a) && a.kind === 'Aer' && emagPrice(p) >= (big ? 120 : 70));
@@ -584,7 +587,7 @@ function makeExample(platform, budget) {
     const key = socket + (hi ? '+' : '');
     if (key in memo) return memo[key];
     let best = null;
-    for (const ddr of [4, 5]) {
+    for (const ddr of ddrChoices) {
       const mb = mobos.find(m => m.a.socket === socket && m.a.ddr === ddr && !(hi && ENTRY_CHIPSET.test(m.a.chipset || '')));
       const ram = rams.find(r => r.a.ddr === ddr);
       if (!mb || !ram) continue;
@@ -614,6 +617,40 @@ function makeExample(platform, budget) {
       if (!cheapest || total < cheapest.total) cheapest = cand;
       if (total <= budget && (!pick || cand.score > pick.score || (cand.score === pick.score && total < pick.total))) pick = cand;
     }
+  }
+  if (pick) {
+    // Ce rămâne din buget se cheltuie pe upgrade-uri, în ordinea de mai jos; fiecare se aplică doar dacă încape.
+    const P = pick.parts, socket = P.cpu.a.socket, hi = P.cpu.score >= 72;
+    const entry = m => ENTRY_CHIPSET.test(m.a.chipset || '');
+    const fits = (mb, c) => !mb.a.form || c.a.forms.flatMap(f => CASE_FITS[f] || [f]).includes(mb.a.form);
+    const swap = changes => {
+      if (Object.values(changes).some(it => !it)) return;
+      const delta = Object.entries(changes).reduce((sum, [k, it]) => sum + it.price - P[k].price, 0);
+      if (delta <= 0 || pick.total + delta > budget) return;
+      Object.assign(P, changes);
+      pick.total += delta;
+    };
+    const withBoard = mb => (fits(mb, P.case) ? { motherboard: mb } : { motherboard: mb, case: cases.find(c => c.price >= caseFloor && fits(mb, c)) });
+    const gold = /Gold|Platinum|Titanium/;
+    const need = power({ cpu: P.cpu.p, gpu: P.gpu.p }).rec;
+    [
+      () => {                                                     // 1. platformă DDR5
+        if (P.ram.a.ddr === 5) return;
+        const mb = mobos.find(m => m.a.socket === socket && m.a.ddr === 5 && !(hi && entry(m)));
+        if (mb) swap({ ...withBoard(mb), ram: rams.find(r => r.a.ddr === 5 && r.a.gb >= P.ram.a.gb) });
+      },
+      () => { if (P.ram.a.gb < 32) swap({ ram: rams.find(r => r.a.ddr === P.ram.a.ddr && r.a.gb >= 32) }); },   // 2. 32 GB RAM
+      () => {                                                     // 3. placă de bază peste chipseturile de intrare
+        if (!entry(P.motherboard)) return;
+        const mb = mobos.find(m => m.a.socket === socket && m.a.ddr === P.ram.a.ddr && m.a.chipset && !entry(m));
+        if (mb) swap(withBoard(mb));
+      },
+      () => { if (P.storage.a.gb < 960) swap({ storage: ssds.find(x => x.a.gb >= 960) }); },                     // 4. SSD de 1 TB
+      () => { if (!gold.test(P.psu.a.cert)) swap({ psu: psus.find(x => x.a.watts >= need && gold.test(x.a.cert)) }); },   // 5. sursă Gold
+      () => { if (P.cooler.price < 180) swap({ cooler: coolers.find(c => c.price >= 180 && c.a.sockets?.includes(socket)) }); },   // 6. cooler mai bun
+      () => { if (big && P.storage.a.gb < 1900) swap({ storage: ssds.find(x => x.a.gb >= 1900) }); },            // 7. SSD de 2 TB
+      () => { if (P.case.price < 350) swap({ case: cases.find(c => c.price >= 350 && fits(P.motherboard, c)) }); },   // 8. carcasă mai bună
+    ].forEach(step => step());
   }
   const res = pick || cheapest;
   if (!res) return null;
