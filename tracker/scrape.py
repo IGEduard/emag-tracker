@@ -388,6 +388,34 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
             a["wifi"] = True
         elif s and not re.search(r"wi-?fi|wireless|wlan|anten", spec_text, re.I):
             a["wifi"] = False
+        if a.get("wifi"):
+            # versiunea: titlul are prioritate (WIFI7, WIFI6E, WF6E, AX = Wi-Fi 6), apoi specificatiile
+            both = name + " | " + spec_text
+            m = re.search(r"WI-?FI\s?(7|6E|6|5)\b|\bWF(7|6E|6)", name, re.I)
+            if m:
+                a["wifi_gen"] = (m.group(1) or m.group(2)).upper()
+            elif re.search(r"wi-?fi\s?7|802\.11\s?be\b|/be\b", both, re.I):
+                a["wifi_gen"] = "7"
+            elif re.search(r"wi-?fi\s?6E", both, re.I):
+                a["wifi_gen"] = "6E"
+            elif re.search(r"wi-?fi\s?6|802\.11\s?ax\b|/ax\b|\bAX\b", both, re.I):
+                a["wifi_gen"] = "6"
+            elif re.search(r"wi-?fi\s?5|802\.11\s?ac\b|/ac\b|\bAC\b", both, re.I):
+                a["wifi_gen"] = "5"
+        m2 = sum(int(n) for n in re.findall(r"(\d)\s?x\s?(?:socket |slot |Hyper |Blazing |Ultra )*M\.2", s.get("Sloturi speciale", ""), re.I))
+        if m2:
+            a["m2"] = m2
+        m = re.match(r"\s*(\d)\b", str(s.get("Sloturi memorie", "")))
+        if m:
+            a["dimm"] = int(m.group(1))
+        m = re.search(r"\b(10|5|2\.5)\s?G", s.get("LAN integrat", ""), re.I)
+        if m:
+            a["lan"] = m.group(1) + " GbE"
+        elif s.get("LAN integrat"):
+            a["lan"] = "1 GbE"
+        m = re.search(r"(\d)\s?x\s?SATA", s.get("Interfata Serial ATA", ""), re.I)
+        if m:
+            a["sata"] = int(m.group(1))
     elif category == "ram":
         ddr = re.findall(r"DDR\s?([2345])", (s.get("Tip memorie", "") + " " + name).upper()) \
             or re.findall(r"\bPC([2345])L?-?\d", name.upper())
