@@ -1,8 +1,9 @@
 name: Actualizare preturi
 
+# eMAG raspunde cu HTTP 511 serverelor GitHub Actions, asa ca programarea automata e oprita
+# si actualizarea se face cu scripts/update.ps1 de pe un PC. Ramane doar pornirea manuala,
+# pentru a reverifica din cand in cand.
 on:
-  schedule:
-    - cron: "17 6,16 * * *"   # 08:17 si 18:17 ora Romaniei (iarna)
   workflow_dispatch:
 
 permissions:

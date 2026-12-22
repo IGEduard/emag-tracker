@@ -50,10 +50,15 @@ Istoricul se construiește din momentul primei rulări – eMAG nu publică pre�
 
 ## Actualizare automată
 
-- [.github/workflows/update.yml](.github/workflows/update.yml) rulează de două ori pe zi pe GitHub Actions
-  și salvează prețurile noi în `data/`.
-- Dacă eMAG refuză cererile venite de pe serverele GitHub, rulează
-  [scripts/update.ps1](scripts/update.ps1) de pe PC-ul tău (manual sau din Task Scheduler) – face același
-  lucru și urcă rezultatul pe GitHub.
+eMAG refuză cererile venite de pe serverele GitHub Actions (HTTP 511), deci prețurile se citesc de pe
+un PC obișnuit. [scripts/update.ps1](scripts/update.ps1) citește prețurile, salvează schimbările în
+`data/` și le urcă pe GitHub:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\update.ps1
+```
+
+Pus în Task Scheduler o dată sau de două ori pe zi, istoricul se construiește singur.
+Workflow-ul din [.github/workflows/update.yml](.github/workflows/update.yml) a rămas doar cu pornire manuală.
 
 Scraperul face o cerere la ~2 secunde și se oprește dacă eMAG răspunde cu blocare; nu încearcă să o ocolească.
