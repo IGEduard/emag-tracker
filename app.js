@@ -50,7 +50,9 @@ const FACETS = {
   keyboard: [BRAND, F('conn', 'Conectare'), F('mech', 'Mecanică', () => 'mecanică'), F('gaming', 'Gaming', () => 'gaming')],
   psu: [BRAND, F('watts', 'Putere', v => v + ' W'), F('cert', 'Certificare', v => '80+ ' + v), F('modular', 'Modulară', () => 'modulară')],
   case: [BRAND, F('type', 'Tip'), F('forms', 'Format placă de bază')],
-  cooler: [BRAND, F('kind', 'Răcire'), F('rad', 'Radiator', v => v + ' mm'), F('sockets', 'Socket')],
+  cooler: [BRAND, F('kind', 'Răcire'), F('tower', 'Tip'), F('rad', 'Radiator', v => v + ' mm'), F('fan', 'Ventilator', v => v + ' mm'),
+    F('hclass', 'Înălțime', v => v, false), F('height', 'Înălțime exactă', v => v + ' mm înălțime'), F('sockets', 'Socket'),
+    F('only', 'Platformă', v => 'doar ' + v)],
 };
 // vânzătorul e pe produs (se poate schimba de la o citire la alta), restul filtrelor vin din atribute
 // Preferință globală: „doar eMAG” = folosește peste tot prețul ofertei eMAG și ascunde produsele fără ea.
@@ -199,6 +201,7 @@ function detailRow(p, cols) {
 }
 
 /* ------------------------------------------------------------ compatibilitate */
+const SAME_MOUNT = { LGA1851: 'LGA1700', AM5: 'AM4' };
 
 // [consum tipic W, sursă recomandată W]
 const GPU_POWER = {
@@ -239,10 +242,16 @@ function check(b) {
   }
   if (x.ram && A('ram').sodimm) add('error', ['ram'], 'Memoria aleasă e SO-DIMM (de laptop), nu intră într-o placă de bază de desktop.');
   if (x.cooler && x.cpu) {
-    const cs = A('cooler').sockets, a = A('cpu').socket;
-    if (!cs || !a) add('info', ['cooler', 'cpu'], 'Nu am putut verifica dacă cooler-ul suportă socket-ul procesorului.');
-    else if (!cs.includes(a)) add('error', ['cooler', 'cpu'], `Cooler-ul nu listează socket-ul ${a} (suportă: ${cs.join(', ')}).`);
-    else add('ok', ['cooler', 'cpu'], `Cooler-ul suportă ${a}.`);
+    const cs = A('cooler').sockets, only = A('cooler').only, a = A('cpu').socket, brand = A('cpu').brand;
+    const same = SAME_MOUNT[a];                              // socket mai vechi cu aceleași găuri de montaj
+    if (A('cooler').kind === 'Accesoriu') add('error', ['cooler'], 'Produsul ales la cooler e un accesoriu (kit de montare, fiting etc.), nu un cooler.');
+    else if (cs && a) {
+      if (cs.includes(a)) add('ok', ['cooler', 'cpu'], `Cooler-ul suportă ${a}.`);
+      else if (same && cs.includes(same)) add('ok', ['cooler', 'cpu'], `Cooler-ul listează ${same}, care are același montaj ca ${a}.`);
+      else add('error', ['cooler', 'cpu'], `Cooler-ul nu listează socket-ul ${a} (suportă: ${cs.join(', ')}).`);
+    }
+    else if (only && brand && only !== brand) add('error', ['cooler', 'cpu'], `Cooler-ul e doar pentru ${only}, iar procesorul e ${brand}.`);
+    else add('info', ['cooler', 'cpu'], 'Nu am putut verifica dacă cooler-ul suportă socket-ul procesorului.');
   }
   if (x.case && x.motherboard) {
     const forms = A('case').forms, f = A('motherboard').form;
@@ -600,7 +609,7 @@ function makeExample(platform, budget) {
       if (!mb || !ram) continue;
       const pc = cases.find(c => c.price >= caseFloor && (!mb.a.form || c.a.forms.flatMap(f => CASE_FITS[f] || [f]).includes(mb.a.form)));
       const ok = c => c.price >= (hi ? 180 : 0);
-      const cool = coolers.find(c => ok(c) && c.a.sockets?.includes(socket)) || coolers.find(c => ok(c) && !c.a.sockets);
+      const cool = coolers.find(c => ok(c) && c.a.sockets?.includes(socket));
       if (!pc || !cool) continue;
       const cost = mb.price + ram.price + pc.price + cool.price;
       if (!best || cost < best.cost) best = { motherboard: mb, ram, case: pc, cooler: cool, cost };

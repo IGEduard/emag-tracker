@@ -489,15 +489,46 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
                 a["type"] = label
                 break
     elif category == "cooler":
-        socks = norm_sockets(s.get("Socket", ""))
+        up = name.upper()
+        socks = set(norm_sockets(s.get("Socket", "")))
+        socks.update("AM" + n for n in re.findall(r"\bS?AM([45])\b", up))
+        if re.search(r"LGA|SOCKET|SKT|INTEL", up):          # numere "goale" doar daca titlul vorbeste de socketuri
+            socks.update("LGA" + n for n in re.findall(
+                r"\b(1150|1151|1155|1156|1200|1700|1851|2011|2066)\b(?!\s?(?:RPM|MM|W|CFM)\b)", up))
         if socks:
-            a["sockets"] = socks
-        if re.search(r"lichid|\bAIO\b|liquid|water", both, re.I):
-            a["liquid"] = True
-            m = re.search(r"\b(120|240|280|360|420)\b", name)
+            a["sockets"] = sorted(socks)
+        # "only": cand nu stim socketurile, dar titlul numeste o singura platforma (ex. "compatibil AMD")
+        intel = "INTEL" in up or any(x.startswith("LGA") for x in socks)
+        amd = "AMD" in up or any(x.startswith("AM") for x in socks)
+        if re.search(r"\bSERVER\b|LGA\s?(?:4926|4677|4189|3647)|\bSP[356]\b|\bS?TR[45X]\b|THREADRIPPER|XEON|EPYC", up) and not socks:
+            a["only"] = "server"
+        elif intel != amd:
+            a["only"] = "Intel" if intel else "AMD"
+        if re.search(r"\bkit de montare|mounting kit|bending|contact frame|\bcadru\b|conector pentru|\bfiting|pasta termo|bloc de racire|waterblock|\bbracket\b", name, re.I):
+            a["kind"] = "Accesoriu"
+        else:
+            if re.search(r"lichid|\bAIO\b|liquid|water|all-in-one", both, re.I):
+                a["liquid"] = True
+                m = re.search(r"\b(120|240|280|360|420)\b", name)
+                if m:
+                    a["rad"] = int(m.group(1))
+            a["kind"] = "Lichid (AIO)" if a.get("liquid") else "Aer"
+        if a["kind"] == "Aer":
+            dims = [float(x.replace(",", ".")) for x in re.findall(r"\d+(?:[.,]\d+)?", s.get("Dimensiuni (W x D x H mm)", ""))]
+            if len(dims) >= 3 and 20 <= dims[2] <= 200:
+                a["height"] = round(dims[2])
+                h = a["height"]
+                a["hclass"] = "pana la 100 mm (low-profile)" if h <= 100 else "101-150 mm" if h <= 150 \
+                    else "151-160 mm" if h <= 160 else "peste 160 mm"
+            if re.search(r"dual[\s-]?tower|turn dublu|double tower|twin[\s-]?tower", both, re.I):
+                a["tower"] = "Turn dublu"
+            elif re.search(r"single[\s-]?tower|turn simplu", both, re.I):
+                a["tower"] = "Turn simplu"
+            elif re.search(r"low[\s-]?profile|top[\s-]?flow", both, re.I) or a.get("height", 999) <= 100:
+                a["tower"] = "Low-profile"
+            m = re.search(r"\b(80|92|100|120|130|135|140)\s?mm", name, re.I)
             if m:
-                a["rad"] = int(m.group(1))
-        a["kind"] = "Lichid (AIO)" if a.get("liquid") else "Aer"
+                a["fan"] = int(m.group(1))
     elif category == "storage":
         t = (s.get("Interfata", "") + " " + s.get("Form Factor", "") + " " + name).upper()
         if "NVME" in t or "PCIE" in t or "PCI EXPRESS" in t or "PCI-E" in t:
