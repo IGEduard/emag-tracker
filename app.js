@@ -330,7 +330,7 @@ function renderBuild() {
     const c = CAT[k], list = lines(k), has = G[k] && Object.keys(G[k].items).length;
     const label = `${one}${c.optional ? '<span class="sub">opțional</span>' : ''}`;
     if (!list.length) {
-      return `<tr><td class="cat">${label}</td><td colspan="3">` +
+      return `<tr><td class="cat">${label}</td><td colspan="4">` +
         (has ? `<a class="btn${c.optional ? '' : ' primary'}" href="#/alege/${k}">+ Alege ${low(one)}</a>` : '<span class="muted">nicio căutare urmărită pentru categoria asta</span>') +
         '</td><td></td></tr>';
     }
@@ -343,11 +343,12 @@ function renderBuild() {
       return `<tr><td class="cat">${i ? '' : label}</td>
         <td><div class="sel"><img alt="" src="${esc(safeUrl(p.img))}"><div><a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
           <div>${chips(p, k)}${sellerTag(p)}${altexLink(p.name)}</div></div></div></td>
-        <td class="num"><span class="price">${esc(lei(s.cur * q))}</span>${q > 1 ? `<span class="sub">${q} × ${esc(lei(s.cur))}</span>` : ''}${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}${sincePick(entry, p, s.cur)}</td>
+        <td class="num"><span class="price">${esc(lei(s.cur * q))}</span>${q > 1 ? `<span class="sub">${q} × ${esc(lei(s.cur))}</span>` : ''}${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}${s.prev == null ? '' : `<span class="sub ${s.delta < 0 ? 'down' : 'up'}">${s.delta < 0 ? '▼' : '▲'} ${esc(lei(Math.abs(s.delta)))} (${s.pct.toFixed(1)}%) din ${dfmt(s.since)}</span>`}${sincePick(entry, p, s.cur)}</td>
         <td class="num nowrap"><span class="sub">minim ${dfmt(s.minDate)}</span>${esc(lei(s.min))}<span class="sub">maxim ${dfmt(s.maxDate)}</span>${esc(lei(s.max))}</td>
+        <td>${chart(p, 120, 36, false)}</td>
         <td class="num nowrap">${qty} <button data-act="remove" data-slot="${k}" data-pnk="${esc(pnk)}" title="Scoate din build">✕</button></td></tr>`;
     }).join('');
-    if (c.multi) html += `<tr class="addmore"><td></td><td colspan="4"><a class="btn" href="#/alege/${k}">+ Mai adaugă ${low(one)}</a></td></tr>`;
+    if (c.multi) html += `<tr class="addmore"><td></td><td colspan="5"><a class="btn" href="#/alege/${k}">+ Mai adaugă ${low(one)}</a></td></tr>`;
     return html;
   }).join('');
 
@@ -364,7 +365,7 @@ function renderBuild() {
   issues.sort((a, b) => order[a.level] - order[b.level]);
 
   $('#view').innerHTML = `<div class="build-grid"><div>
-      <div class="table-wrap"><table class="build"><thead><tr><th>Componentă</th><th>Alegere</th><th class="num">Preț</th><th class="num">Minim / maxim</th><th></th></tr></thead>
+      <div class="table-wrap"><table class="build"><thead><tr><th>Componentă</th><th>Alegere</th><th class="num">Preț</th><th class="num">Minim / maxim</th><th>Evoluție</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table></div>
       <div class="toolbar"><button data-act="share">Copiază link build</button><button data-act="clear">Golește build-ul</button>
         <label class="check"><input id="b-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label></div>
