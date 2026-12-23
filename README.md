@@ -85,3 +85,5 @@ Altex refuză citirea automată (HTTP 403), așa că nu îi citim prețurile. L�
 ## Actualizare prețuri
 
 Dublu-click pe `actualizeaza.cmd` (rulează `scripts/update.ps1`): citește prețurile de pe eMAG și urcă istoricul pe GitHub.
+
+Actualizare zilnică: sarcina Windows „eMAG Tracker - actualizare zilnica” pornește `scripts/daily.ps1` la 15 minute după logare sau deblocare; scriptul rulează cel mult o dată pe zi și scrie în `logs/update.log`.
