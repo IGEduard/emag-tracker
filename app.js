@@ -103,11 +103,32 @@ for (const k of Object.keys(build)) {         // formatul vechi era categorie ->
   build[k] = (Array.isArray(v) ? v : [v]).map(e => (typeof e === 'string' ? { pnk: e, q: 1 } : e)).filter(e => e && e.pnk);
 }
 const inBuild = (cat, pnk) => (build[cat] || []).some(e => e.pnk === pnk);
+// Fiecare piesă din build ține minte prețul din ziua în care a fost aleasă: at = { l: cel mai mic preț, e: prețul eMAG }.
+const pickPrice = (cat, pnk) => {
+  const p = G[cat]?.items[pnk];
+  return p ? { at: { l: p.history.at(-1)[1], e: hasEmag(p) ? emagPrice(p) : null }, on: today() } : {};
+};
 function addToBuild(cat, pnk) {
-  if (!CAT[cat].multi) { build[cat] = [{ pnk, q: 1 }]; return; }
   const list = build[cat] ||= [];
   const e = list.find(x => x.pnk === pnk);
-  if (e) e.q++; else list.push({ pnk, q: 1 });
+  if (!CAT[cat].multi) { build[cat] = [e || { pnk, q: 1, ...pickPrice(cat, pnk) }]; return; }
+  if (e) e.q++; else list.push({ pnk, q: 1, ...pickPrice(cat, pnk) });
+}
+/** Piesele alese înainte să existe această evidență (sau venite dintr-un link / import) pornesc de la prețul de azi. */
+function stampBuild() {
+  let changed = false;
+  for (const [cat, list] of Object.entries(build)) for (const e of list) {
+    if (!e.at && G[cat]?.items[e.pnk]) { Object.assign(e, pickPrice(cat, e.pnk)); changed = true; }
+  }
+  if (changed) saveBuild();
+}
+/** Diferența față de prețul din ziua alegerii, în același fel de preț ca cel afișat acum (eMAG sau cel mai mic). */
+function sincePick(e, p, cur) {
+  const was = e.at && (useEmag(p) ? e.at.e : e.at.l);
+  if (was == null) return '';
+  const d = cur - was;
+  if (Math.abs(d) < 0.005) return `<span class="sub">neschimbat din ${dfmt(e.on)}, când l-ai ales</span>`;
+  return `<span class="sub ${d < 0 ? 'down' : 'up'}">${d < 0 ? '▼' : '▲'} ${esc(lei(Math.abs(d)))} (${(Math.abs(d) / was * 100).toFixed(1)}%) față de ${dfmt(e.on)}, când l-ai ales (${esc(lei(was))})</span>`;
 }
 const listState = store.get('emag-filters', {});
 const open = new Set();
@@ -314,7 +335,7 @@ function renderBuild() {
         '</td><td></td></tr>';
     }
     let html = list.map(({ pnk, q, p }, i) => {
-      const s = stats(p);
+      const s = stats(p), entry = (build[k] || []).find(e => e.pnk === pnk) || {};
       total += s.cur * q;
       const qty = c.multi
         ? `<span class="qty"><button data-act="qty" data-d="-1" data-slot="${k}" data-pnk="${esc(pnk)}" title="Mai puține">−</button><b>${q}</b><button data-act="qty" data-d="1" data-slot="${k}" data-pnk="${esc(pnk)}" title="Mai multe">+</button></span>`
@@ -322,8 +343,8 @@ function renderBuild() {
       return `<tr><td class="cat">${i ? '' : label}</td>
         <td><div class="sel"><img alt="" src="${esc(safeUrl(p.img))}"><div><a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
           <div>${chips(p, k)}${sellerTag(p)}${altexLink(p.name)}</div></div></div></td>
-        <td class="num"><span class="price">${esc(lei(s.cur * q))}</span>${q > 1 ? `<span class="sub">${q} × ${esc(lei(s.cur))}</span>` : ''}${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}</td>
-        <td class="num">${esc(lei(s.min))}<span class="sub">minim, ${dfmt(s.minDate)}</span></td>
+        <td class="num"><span class="price">${esc(lei(s.cur * q))}</span>${q > 1 ? `<span class="sub">${q} × ${esc(lei(s.cur))}</span>` : ''}${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}${sincePick(entry, p, s.cur)}</td>
+        <td class="num nowrap"><span class="sub">minim ${dfmt(s.minDate)}</span>${esc(lei(s.min))}<span class="sub">maxim ${dfmt(s.maxDate)}</span>${esc(lei(s.max))}</td>
         <td class="num nowrap">${qty} <button data-act="remove" data-slot="${k}" data-pnk="${esc(pnk)}" title="Scoate din build">✕</button></td></tr>`;
     }).join('');
     if (c.multi) html += `<tr class="addmore"><td></td><td colspan="4"><a class="btn" href="#/alege/${k}">+ Mai adaugă ${low(one)}</a></td></tr>`;
@@ -343,7 +364,7 @@ function renderBuild() {
   issues.sort((a, b) => order[a.level] - order[b.level]);
 
   $('#view').innerHTML = `<div class="build-grid"><div>
-      <div class="table-wrap"><table class="build"><thead><tr><th>Componentă</th><th>Alegere</th><th class="num">Preț</th><th class="num">Istoric</th><th></th></tr></thead>
+      <div class="table-wrap"><table class="build"><thead><tr><th>Componentă</th><th>Alegere</th><th class="num">Preț</th><th class="num">Minim / maxim</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table></div>
       <div class="toolbar"><button data-act="share">Copiază link build</button><button data-act="clear">Golește build-ul</button>
         <label class="check"><input id="b-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label></div>
@@ -415,7 +436,7 @@ function renderList({ id, mode, title, items, cat, facets, head }) {
       <div>
         <div class="toolbar"><h2>${esc(title)}</h2><span id="summary" class="summary"></span>
           <label class="sort">Sortare <select id="f-sort">
-            ${[['price', 'Preț crescător'], ['-price', 'Preț descrescător'], ['drop', 'Cea mai mare scădere'], ['vsmin', 'Cel mai aproape de minimul istoric'], ['name', 'Nume']]
+            ${[['price', 'Preț crescător'], ['-price', 'Preț descrescător'], ['drop', 'Cea mai mare scădere (%)'], ['dropabs', 'Cea mai mare scădere (lei)'], ['rise', 'Cea mai mare creștere (%)'], ['riseabs', 'Cea mai mare creștere (lei)'], ['vsmin', 'Cel mai aproape de minimul istoric'], ['name', 'Nume']]
               .map(([v, l]) => `<option value="${v}" ${st.sort === v ? 'selected' : ''}>${l}</option>`).join('')}
           </select></label></div>
         <div class="table-wrap"><table id="products"><thead><tr><th></th><th></th><th>Produs</th><th class="num">Preț acum</th>
@@ -448,6 +469,9 @@ function drawRows() {
     'price': (a, b) => a.s.cur - b.s.cur,
     '-price': (a, b) => b.s.cur - a.s.cur,
     'drop': (a, b) => a.s.pct - b.s.pct || a.s.cur - b.s.cur,
+    'dropabs': (a, b) => a.s.delta - b.s.delta || a.s.cur - b.s.cur,
+    'rise': (a, b) => b.s.pct - a.s.pct || a.s.cur - b.s.cur,
+    'riseabs': (a, b) => b.s.delta - a.s.delta || a.s.cur - b.s.cur,
     'vsmin': (a, b) => (a.s.cur / a.s.min) - (b.s.cur / b.s.min) || a.s.cur - b.s.cur,
     'name': (a, b) => a.p.name.localeCompare(b.p.name, 'ro'),
   }[st.sort]);
@@ -567,11 +591,13 @@ function cpuKey(name) {
   return m ? 'U' + m[1] + (/K/i.test(m[2]) ? 'K' : '') : null;
 }
 
+let exRec = {};             // categorie -> Map(pnk -> eticheta recomandării); umplut de renderExamples
+const REC_BONUS = 2;        // cât cântărește o recomandare la alegerea procesorului și a plăcii video
 /** Produsele dintr-o categorie vândute de eMAG care trec un test, sortate după prețul eMAG. */
 function pool(cat, test) {
   return Object.entries(G[cat]?.items || {})
     .filter(([, p]) => p.listed && hasEmag(p) && !JUNK.test(p.name) && test(p, p.attrs || {}))
-    .map(([pnk, p]) => ({ pnk, p, a: p.attrs || {}, price: emagPrice(p) }))
+    .map(([pnk, p]) => ({ pnk, p, a: p.attrs || {}, price: emagPrice(p), rec: exRec[cat]?.get(pnk) || null }))
     .sort((x, y) => x.price - y.price);
 }
 /** Păstrează doar cea mai ieftină ofertă pentru fiecare cheie (model). */
@@ -632,7 +658,7 @@ function makeExample(platform, budget) {
       if (!psu) continue;
       const total = base.cost + ssd.price + cpu.price + gpu.price + psu.price;
       // placa video contează cel mai mult în jocuri; procesorul doar departajează
-      const cand = { total, score: gpu.score + cpu.score * 0.25 + (NEW_SOCKETS.includes(cpu.a.socket) ? NEW_SOCKET_BONUS : 0), parts: { cpu, cooler: base.cooler, motherboard: base.motherboard, ram: base.ram, storage: ssd, gpu, case: base.case, psu } };
+      const cand = { total, score: gpu.score + cpu.score * 0.25 + (NEW_SOCKETS.includes(cpu.a.socket) ? NEW_SOCKET_BONUS : 0) + (gpu.rec ? REC_BONUS : 0) + (cpu.rec ? REC_BONUS : 0), parts: { cpu, cooler: base.cooler, motherboard: base.motherboard, ram: base.ram, storage: ssd, gpu, case: base.case, psu } };
       if (!cheapest || total < cheapest.total) cheapest = cand;
       if (total <= budget && (!pick || cand.score > pick.score || (cand.score === pick.score && total < pick.total))) pick = cand;
     }
@@ -642,12 +668,18 @@ function makeExample(platform, budget) {
     const P = pick.parts, socket = P.cpu.a.socket, hi = P.cpu.score >= 72;
     const entry = m => ENTRY_CHIPSET.test(m.a.chipset || '');
     const fits = (mb, c) => !mb.a.form || c.a.forms.flatMap(f => CASE_FITS[f] || [f]).includes(mb.a.form);
-    const swap = changes => {
-      if (Object.values(changes).some(it => !it)) return;
+    const swap = (changes, anyPrice) => {
+      if (Object.values(changes).some(it => !it)) return false;
       const delta = Object.entries(changes).reduce((sum, [k, it]) => sum + it.price - P[k].price, 0);
-      if (delta <= 0 || pick.total + delta > budget) return;
+      if ((delta <= 0 && !anyPrice) || pick.total + delta > budget) return false;
       Object.assign(P, changes);
       pick.total += delta;
+      return true;
+    };
+    // încearcă, de la cea mai ieftină, variantele recomandate în ghiduri care respectă aceleași condiții
+    const toRec = (k, list, ok, wrap = it => ({ [k]: it })) => {
+      if (P[k].rec) return;
+      for (const it of list) if (it.rec && ok(it) && swap(wrap(it), true)) return;
     };
     const withBoard = mb => (fits(mb, P.case) ? { motherboard: mb } : { motherboard: mb, case: cases.find(c => c.price >= caseFloor && fits(mb, c)) });
     const need = power({ cpu: P.cpu.p, gpu: P.gpu.p }).rec;
@@ -658,16 +690,23 @@ function makeExample(platform, budget) {
         if (mb) swap({ ...withBoard(mb), ram: rams.find(r => r.a.ddr === 5 && r.a.gb >= P.ram.a.gb) });
       },
       () => { if (P.ram.a.gb < 32) swap({ ram: rams.find(r => r.a.ddr === P.ram.a.ddr && r.a.gb >= 32) }); },   // 2. 32 GB RAM
+      // 2b. unde există o variantă recomandată în ghiduri care încape în buget, o preferă
+      () => toRec('cooler', coolers, c => c.a.sockets?.includes(socket)),
+      () => toRec('psu', psus, x => x.a.watts >= need && (budget < GOLD_PSU_FROM || GOLD.test(x.a.cert))),
+      () => toRec('motherboard', mobos, m => m.a.socket === socket && m.a.ddr === P.ram.a.ddr && !(hi && entry(m)), withBoard),
+      () => toRec('ram', rams, r => r.a.ddr === P.ram.a.ddr && r.a.gb >= P.ram.a.gb),
+      () => toRec('storage', ssds, x => x.a.gb >= P.storage.a.gb),
+      () => toRec('case', cases, c => fits(P.motherboard, c)),
       () => {                                                     // 3. placă de bază peste chipseturile de intrare
         if (!entry(P.motherboard)) return;
         const mb = mobos.find(m => m.a.socket === socket && m.a.ddr === P.ram.a.ddr && m.a.chipset && !entry(m));
         if (mb) swap(withBoard(mb));
       },
-      () => { if (P.storage.a.gb < 960) swap({ storage: ssds.find(x => x.a.gb >= 960) }); },                     // 4. SSD de 1 TB
+      () => { if (P.storage.a.gb < 960) swap({ storage: ssds.find(x => x.rec && x.a.gb >= 960) }) || swap({ storage: ssds.find(x => x.a.gb >= 960) }); },                     // 4. SSD de 1 TB
       () => { if (!GOLD.test(P.psu.a.cert)) swap({ psu: psus.find(x => x.a.watts >= need && GOLD.test(x.a.cert)) }); },   // 5. sursă Gold
-      () => { if (P.cooler.price < 180) swap({ cooler: coolers.find(c => c.price >= 180 && c.a.sockets?.includes(socket)) }); },   // 6. cooler mai bun
-      () => { if (big && P.storage.a.gb < 1900) swap({ storage: ssds.find(x => x.a.gb >= 1900) }); },            // 7. SSD de 2 TB
-      () => { if (P.case.price < 350) swap({ case: cases.find(c => c.price >= 350 && fits(P.motherboard, c)) }); },   // 8. carcasă mai bună
+      () => { if (!P.cooler.rec && P.cooler.price < 180) swap({ cooler: coolers.find(c => c.price >= 180 && c.a.sockets?.includes(socket)) }); },   // 6. cooler mai bun
+      () => { if (big && P.storage.a.gb < 1900) swap({ storage: ssds.find(x => x.rec && x.a.gb >= 1900) }) || swap({ storage: ssds.find(x => x.a.gb >= 1900) }); },            // 7. SSD de 2 TB
+      () => { if (!P.case.rec && P.case.price < 350) swap({ case: cases.find(c => c.price >= 350 && fits(P.motherboard, c)) }); },   // 8. carcasă mai bună
     ].forEach(step => step());
   }
   const res = pick || cheapest;
@@ -679,9 +718,12 @@ function makeExample(platform, budget) {
 }
 
 let examples = [];
-function renderExamples() {
+async function renderExamples() {
   current = null;
   examples = [];
+  try { await loadRecs(); } catch { /* fără recomandări: exemplele se fac doar după preț */ }
+  if (!location.hash.startsWith('#/exemple')) return;
+  exRec = Object.fromEntries(CATS.map(([k]) => [k, recMap(k)]));
   const cards = EXAMPLE_BUDGETS.map(budget => `<h2 class="ex-budget">Buget ${esc(leiShort(budget))}</h2><div class="ex-grid">` +
     EXAMPLE_PLATFORMS.map(pl => {
       const ex = makeExample(pl, budget);
@@ -692,13 +734,13 @@ function renderExamples() {
         <div class="muted">${ex.over ? `<span class="up">Nu încape în ${esc(leiShort(budget))} – acesta e cel mai ieftin build posibil.</span>` : `rămân ${esc(leiShort(budget - ex.total))} din buget`}
           · consum ~${pw.load} W${ex.issues.length ? ` · <span class="up">${ex.issues.length} probleme de compatibilitate</span>` : ''}</div>
         <table>${CATS.filter(([k]) => ex.parts[k]).map(([k, one]) => { const it = ex.parts[k]; return `<tr><td class="cat">${one}</td>
-          <td><a href="${esc(safeUrl(it.p.url))}" target="_blank" rel="noopener">${esc(it.p.name)}</a><div>${chips(it.p, k)}<span class="seller emag">vândut de eMAG</span></div></td>
+          <td><a href="${esc(safeUrl(it.p.url))}" target="_blank" rel="noopener">${esc(it.p.name)}</a><div>${chips(it.p, k)}<span class="seller emag">vândut de eMAG</span>${it.rec ? `<span class="badge" title="Apare în pagina Recomandări: ${esc(it.rec)}">recomandat</span>` : ''}</div></td>
           <td class="num">${esc(lei(it.price))}</td></tr>`; }).join('')}</table>
         <button class="primary" data-act="use-example" data-i="${i}">Pune în build</button></div>`;
     }).join('') + '</div>').join('');
   $('#view').innerHTML = `<p class="summary">Build-uri generate automat din prețurile de acum, <b>doar din produse vândute de eMAG</b>
     (la prețul eMAG): perechea procesor + placă video cu cel mai bun raport care încape în buget, iar restul pieselor cele mai ieftine
-    de la mărci cunoscute. Sunt puncte de plecare – apasă „Pune în build” și schimbă ce vrei.</p>${cards}`;
+    de la mărci cunoscute. Unde un model din pagina <a href="#/recomandari">Recomandări</a> e vândut de eMAG și încape în buget, e preferat și marcat „recomandat”. Sunt puncte de plecare – apasă „Pune în build” și schimbă ce vrei.</p>${cards}`;
 }
 
 /* --------------------------------------------------------------- recomandări */
@@ -706,6 +748,16 @@ function renderExamples() {
 // fiecare model printre produsele urmărite și se arată cea mai ieftină ofertă și cea mai ieftină ofertă eMAG.
 
 let recs = null;
+async function loadRecs() {
+  if (!recs) recs = await fetch('recommendations.json', { cache: 'no-cache' }).then(r => { if (!r.ok) throw 0; return r.json(); });
+  return recs;
+}
+/** pnk -> eticheta recomandării, pentru toate produsele dintr-o categorie care apar în recommendations.json */
+function recMap(cat) {
+  const out = new Map();
+  for (const pick of recs?.cats?.[cat]?.picks || []) for (const o of recOffers(cat, pick)) if (!out.has(o.pnk)) out.set(o.pnk, pick.label);
+  return out;
+}
 function recOffers(cat, pick) {
   let res, not;
   try { res = pick.match.map(m => new RegExp(m, 'i')); not = pick.not ? new RegExp(pick.not, 'i') : null; } catch { return []; }
@@ -722,7 +774,7 @@ async function renderRecs() {
   current = null;
   if (!recs) {
     $('#view').innerHTML = '<p class="summary">Se încarcă recomandările…</p>';
-    try { recs = await fetch('recommendations.json', { cache: 'no-cache' }).then(r => { if (!r.ok) throw 0; return r.json(); }); }
+    try { await loadRecs(); }
     catch { $('#view').innerHTML = '<p class="summary">Nu am putut încărca recommendations.json.</p>'; return; }
     if (!location.hash.startsWith('#/recomandari')) return;
   }
@@ -771,6 +823,7 @@ function route() {
     saveBuild();
     history.replaceState(null, '', '#/build');
   }
+  stampBuild();
   const tab = page === 'alege' ? 'build' : page;
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
   window.scrollTo(0, 0);
@@ -824,6 +877,7 @@ function onClick(e) {
     const mine = CATS.some(([k]) => !CAT[k].optional && lines(k).length);
     if (ex && (!mine || confirm('Înlocuiesc piesele de bază din build-ul tău cu acest exemplu?'))) {
       Object.assign(build, JSON.parse(JSON.stringify(ex.build)));
+      stampBuild();
       pref.emagOnly = true;                      // exemplele sunt la prețuri eMAG; build-ul le arată la fel
       store.set('emag-pref', pref);
       saveBuild(); go('#/build');
