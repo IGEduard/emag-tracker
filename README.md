@@ -81,3 +81,7 @@ Scraperul face o cerere la ~2 secunde și se oprește dacă eMAG răspunde cu bl
 ## Altex
 
 Altex refuză citirea automată (HTTP 403), așa că nu îi citim prețurile. Lângă fiecare produs există doar un link „Caută pe Altex ↗”, care deschide căutarea lor cu numele modelului.
+
+## Actualizare prețuri
+
+Dublu-click pe `actualizeaza.cmd` (rulează `scripts/update.ps1`): citește prețurile de pe eMAG și urcă istoricul pe GitHub.
