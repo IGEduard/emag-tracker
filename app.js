@@ -122,6 +122,18 @@ function stampBuild() {
   }
   if (changed) saveBuild();
 }
+/** Prețul dintr-o anumită zi, după istoric: ultimul punct de până atunci (sau primul, dacă istoricul începe mai târziu). */
+const priceOn = (h, day) => { let v = h[0][1]; for (const [d, price] of h) { if (d <= day) v = price; else break; } return v; };
+/** Mută „ziua alegerii” pentru toate piesele din build la o zi dată și ia prețurile din istoric. */
+function restampBuild(day) {
+  for (const [cat, list] of Object.entries(build)) for (const e of list) {
+    const p = G[cat]?.items[e.pnk];
+    if (!p) continue;
+    e.at = { l: priceOn(p.history, day), e: p.emag?.length ? priceOn(p.emag, day) : null };
+    e.on = day;
+  }
+  saveBuild();
+}
 /** Diferența față de prețul din ziua alegerii, în același fel de preț ca cel afișat acum (eMAG sau cel mai mic). */
 function sincePick(e, p, cur) {
   const was = e.at && (useEmag(p) ? e.at.e : e.at.l);
@@ -372,7 +384,17 @@ function renderBuild() {
     </div><aside>
       <div class="card"><div class="total-label">Total build (${CATS.filter(([k]) => !CAT[k].optional && lines(k).length).length}/${CATS.filter(([k]) => !CAT[k].optional).length} piese de bază)</div>
         <div class="total">${esc(lei(total))}</div>
+        ${(() => {
+          const was = all.reduce((sum, e) => { const w = e.at && (useEmag(e.p) ? e.at.e : e.at.l); return w == null ? sum : sum + w * e.q; }, 0);
+          const now = all.reduce((sum, e) => ((e.at && (useEmag(e.p) ? e.at.e : e.at.l)) == null ? sum : sum + stats(e.p).cur * e.q), 0);
+          const d = now - was;
+          return was && Math.abs(d) >= 0.005 ? `<div class="${d < 0 ? 'down' : 'up'}">${d < 0 ? '▼' : '▲'} ${esc(lei(Math.abs(d)))} (${(Math.abs(d) / was * 100).toFixed(1)}%) față de ziua alegerii</div>` : '';
+        })()}
         <div class="muted">${pw.known ? `Consum estimat ~${pw.load} W · sursă recomandată ≥ ${pw.rec} W${pw.cpuGuess ? ' (TDP procesor necunoscut, presupus 95 W)' : ''}` : ''}</div></div>
+      ${all.length ? `<div class="card"><h2>Compară prețurile cu ziua</h2>
+        <div class="toolbar"><input id="b-since" type="date" max="${today()}" value="${esc(all.map(e => e.on).filter(Boolean).sort()[0] || today())}">
+          <button data-act="restamp">Aplică la toate</button></div>
+        <div class="muted">Setează ziua de la care se măsoară scumpirea sau ieftinirea fiecărei piese. Prețul din acea zi e luat din istoric.</div></div>` : ''}
       <div class="card"><h2>Compatibilitate</h2><ul id="issues">${
         issues.map(i => `<li class="${i.level}">${esc(i.text)}</li>`).join('') ||
         '<li class="info">Alege cel puțin două componente ca să verific compatibilitatea.</li>'}</ul></div>
@@ -868,6 +890,7 @@ function onClick(e) {
     if (e) e.q = Math.max(1, Math.min(20, e.q + Number(btn.dataset.d)));
     saveBuild(); renderBuild();
   }
+  else if (act === 'restamp') { const d = $('#b-since').value; if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d <= today()) { restampBuild(d); renderBuild(); } }
   else if (act === 'clear') { for (const k of Object.keys(build)) delete build[k]; saveBuild(); renderBuild(); }
   else if (act === 'share') {
     navigator.clipboard.writeText(buildLink()).then(
