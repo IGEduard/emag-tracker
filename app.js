@@ -835,11 +835,12 @@ function route() {
   const [page, arg] = path.split('/');
   const b = new URLSearchParams(query || '').get('b');
   if (b != null) {
+    const old = Object.fromEntries(Object.entries(build).flatMap(([k, l]) => l.map(e => [k + '/' + e.pnk, e])));   // păstrează ziua alegerii
     for (const k of Object.keys(build)) delete build[k];
     for (const pair of b.split(',')) {
       const [k, list] = pair.split(':');
       if (!CAT[k] || !list) continue;
-      const items = list.split('~').map(x => { const [pnk, q] = x.split('*'); return { pnk, q: Math.max(1, Math.min(20, parseInt(q) || 1)) }; })
+      const items = list.split('~').map(x => { const [pnk, q] = x.split('*'); const o = old[k + '/' + pnk]; return { pnk, q: Math.max(1, Math.min(20, parseInt(q) || 1)), ...(o?.at ? { at: o.at, on: o.on } : {}) }; })
         .filter(e => G[k]?.items[e.pnk]);
       if (items.length) build[k] = CAT[k].multi ? items : items.slice(0, 1);
     }
