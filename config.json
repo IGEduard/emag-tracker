@@ -2,6 +2,7 @@
   "delay_seconds": 2,
   "max_spec_fetches_per_search": 60,
   "max_emag_offer_fetches_per_search": 60,
+  "max_pages_emag": 20,
   "searches": [
     {
       "id": "placi-video",

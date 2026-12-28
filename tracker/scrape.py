@@ -5,12 +5,16 @@ preturilor in data/<id>.json si extrage atributele de compatibilitate
 (socket, DDR, format, putere...) din titlu + specificatiile produsului.
 
 Foloseste doar biblioteca standard. Rulare:  python tracker/scrape.py
+Cod de iesire: 0 = toate cautarile citite si salvate; 1 = cel putin una a esuat (restul sunt salvate);
+2 = eMAG a blocat cererile (nu mai incercam azi).
 """
 from __future__ import annotations
 
 import argparse
+import copy
 import html
 import json
+import os
 import re
 import sys
 import time
@@ -26,7 +30,33 @@ UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 )
-RO_TZ = timezone(timedelta(hours=2))
+MISS_LIMIT = 3          # dupa cate rulari la rand in care nu l-am vazut (listare taiata) socotim un produs disparut
+SPEC_RETRY_DAYS = 7     # dupa cate zile reincercam o pagina care n-a avut tabel de specificatii
+SPEC_EMPTY = "_empty"   # cheie rezervata in data/specs/<id>.json: {pnk: ziua ultimei incercari fara rezultat}
+
+try:                    # fusul orar real; pe Windows zoneinfo are nevoie de pachetul tzdata, care nu e in biblioteca standard
+    from zoneinfo import ZoneInfo
+    RO_ZONE = ZoneInfo("Europe/Bucharest")
+except Exception:
+    RO_ZONE = None
+
+
+def _last_sunday(year: int, month: int) -> datetime:
+    """Ultima duminica din martie / octombrie, ora 01:00 UTC (momentul schimbarii orei in UE)."""
+    d = datetime(year, month, 31, 1, tzinfo=timezone.utc)
+    return d - timedelta(days=(d.weekday() + 1) % 7)
+
+
+def ro_time(utc: datetime, zone=None) -> datetime:
+    """Ora Romaniei pentru un moment UTC. Fara baza de fusuri orare: regula UE (UTC+3 vara, UTC+2 iarna)."""
+    if zone is not None:
+        return utc.astimezone(zone)
+    summer = _last_sunday(utc.year, 3) <= utc < _last_sunday(utc.year, 10)
+    return utc.astimezone(timezone(timedelta(hours=3 if summer else 2)))
+
+
+def ro_now() -> datetime:
+    return ro_time(datetime.now(timezone.utc), RO_ZONE)
 
 
 class Blocked(Exception):
@@ -41,11 +71,34 @@ def fetch(url: str) -> str:
     )
     try:
         with urllib.request.urlopen(req, timeout=40) as resp:
+            if "captcha" in resp.geturl().lower():
+                raise Blocked(f"redirectionat spre verificare la {url}")
             return resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         if e.code in (403, 429, 511):
             raise Blocked(f"HTTP {e.code} la {url}") from e
         raise
+
+
+# cuvantul "captcha" apare si in paginile normale, doar in aceste chei de configurare
+# ("datadome" apare in orice pagina, in lista de cookie-uri, deci nu e un semn)
+CAPTCHA_OK = re.compile(r"google_recaptcha_keys|recaptcha_key|captcha_enabled|invisible_recaptcha")
+CHALLENGE = re.compile(
+    r"captcha|perimeterx|cf-chl|challenge-platform|cf-turnstile|just a moment|attention required"
+    r"|are you a (?:human|robot)|nu e.ti (?:un )?robot|verificare de securitate|access denied|acces(?:ul)? (?:interzis|restric)"
+    r"|too many requests|unusual traffic|trafic neobi.nuit|request blocked"
+)
+
+
+def looks_blocked(page: str) -> bool:
+    """Pagina arata a verificare anti-robot: corp foarte mic sau cuvinte de tip captcha / verificare."""
+    if len(page) < 20000:
+        return True
+    return bool(CHALLENGE.search(CAPTCHA_OK.sub("", page.lower())))
+
+
+def is_product_page(page: str) -> bool:
+    return "viewproduct" in page or "productPageView" in page or 'property="og:type" content="product"' in page
 
 
 # ------------------------------------------------------------------------ listare
@@ -162,24 +215,38 @@ def clean(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def scrape_search(search: dict, delay: float) -> list[dict]:
+def scrape_search(search: dict, delay: float, stop_if=None) -> tuple[list[dict], bool]:
+    """Citeste listarea pagina cu pagina. Intoarce (produse, complet).
+
+    complet = True doar cand am ajuns la ultima pagina reala (pagina nu mai anunta una urmatoare);
+    False cand ne-am oprit la max_pages, la o pagina repetata sau la cererea lui stop_if(produse, pagina).
+    """
     items: dict[str, dict] = {}
+    complete = False
     for n in range(1, int(search.get("max_pages", 5)) + 1):
         url = page_url(search["url"], n)
         page = fetch(url)
         found = parse_listing(page)
         if not found:
-            if n == 1 and "captcha" in page.lower():
-                raise Blocked(f"captcha / pagina fara produse la {url}")
-            break
+            if n == 1:
+                if "captcha" in page.lower() or looks_blocked(page):
+                    raise Blocked(f"captcha / pagina fara produse la {url}")
+                break
+            # pagina anterioara a anuntat-o pe aceasta, deci nu e un sfarsit normal de listare
+            if looks_blocked(page):
+                raise Blocked(f"pagina {n} fara produse, arata a verificare anti-robot: {url}")
+            raise RuntimeError(f"pagina {n} a venit fara produse: {url}")
         new = [p for p in found if p["pnk"] not in items]
         for p in new:
             items[p["pnk"]] = p
         print(f"  pagina {n}: {len(found)} produse ({len(new)} noi)")
-        if not new or f'data-page="{n + 1}"' not in page:
+        if f'data-page="{n + 1}"' not in page:
+            complete = True
+            break
+        if not new or (stop_if and stop_if(list(items.values()), n)):
             break
         time.sleep(delay)
-    return list(items.values())
+    return list(items.values()), complete
 
 
 # ----------------------------------------------------------------- specificatii
@@ -196,10 +263,12 @@ def parse_specs(page: str) -> dict[str, str]:
     return specs
 
 
-def norm_sockets(text: str) -> list[str]:
+def norm_sockets(text: str, bare: bool = True) -> list[str]:
+    """bare=False: un numar singur (ex. "1700") nu e socket decat cu LGA / Socket / FCLGA in fata."""
     t = text.upper()
     found = set(re.findall(r"\bAM[45]\b", t))
-    for num in re.findall(r"(?:LGA|SOCKET|FCLGA|\b)\s*(1150|1151|1155|1156|1200|1700|1851|2011|2066)\b", t):
+    prefix = r"(?:LGA|SOCKET|FCLGA|\b)\s*" if bare else r"(?:LGA|SOCKET|FCLGA)[\s-]*"
+    for num in re.findall(prefix + r"(1150|1151|1155|1156|1200|1700|1851|2011|2066)\b", t):
         found.add("LGA" + num)
     return sorted(found)
 
@@ -218,15 +287,18 @@ def cpu_socket_from_model(name: str) -> str | None:
     m = re.search(r"RYZEN\s+(?:THREADRIPPER)?\s*\d\s+(?:PRO\s+)?(\d)\d{3}", n)
     if m and "THREADRIPPER" not in n:
         return "AM5" if m.group(1) in "789" else "AM4"
-    if re.search(r"CORE\s+ULTRA\s+\d\s+2\d\d", n):
+    if re.search(r"ULTRA\s+U?\d[\s-]+2\d\d", n):
         return "LGA1851"
-    m = re.search(r"I[3579]-(\d{2})\d{3}", n)
-    if m:
-        gen = int(m.group(1))
+    m = re.search(r"\bI[3579][- ]?(\d{4,5})(?!\d)([A-Z]*)", n)       # "i5-12400F", "i3 14100F", "Core i9 14900KF"
+    if m and not m.group(2).startswith("X"):                        # seriile X / XE sunt pe socketuri HEDT
+        num = m.group(1)
+        gen = int(num[:-3])
         if gen in (12, 13, 14):
             return "LGA1700"
         if gen in (10, 11):
             return "LGA1200"
+        if gen in (7, 8, 9) or (gen == 6 and num[1] not in "89"):   # 68xx / 69xx sunt LGA2011-3
+            return "LGA1151"
     return None
 
 
@@ -237,10 +309,17 @@ def first_num(text: str | None) -> float | None:
     return float(m.group(1).replace(",", ".")) if m else None
 
 
-def form_factors(text: str) -> list[str]:
-    t = text.upper().replace("MICRO ATX", "MATX").replace("MICRO-ATX", "MATX")
-    t = t.replace("MICROATX", "MATX").replace("M-ATX", "MATX").replace("ΜATX", "MATX")
-    t = t.replace("MINI ITX", "ITX").replace("MINI-ITX", "ITX")
+FORM_ORDER = ("E-ATX", "mATX", "ITX", "ATX")
+MINI_ATX = re.compile(r"MINI[\s-]?ATX", re.I)
+
+
+def form_factors(text: str, mini_atx: str | None = None) -> list[str]:
+    """Formatele pomenite in text. "Mini ATX" e ambiguu pe eMAG (de obicei inseamna Mini-ITX, uneori doar
+    numele carcasei): nu e niciodata ATX; conteaza ca mini_atx ("ITX") doar daca apelantul cere asta."""
+    t = text.upper().replace("\u039c", "M")      # semnul micro devine M grecesc la upper()
+    t = MINI_ATX.sub(" MINIATX " if mini_atx is None else " ITX ", t)
+    t = re.sub(r"\b(?:MICRO|MICO|MIRCO)[\s-]?ATX\b|\bM-ATX\b|\bUATX\b", "MATX", t)   # si greselile de tipar de pe eMAG
+    t = re.sub(r"\bMINI[\s-]?ITX\b|\bMITX\b", "ITX", t)
     t = t.replace("EXTENDED ATX", "EATX").replace("E-ATX", "EATX")
     out = []
     for token, label in (("EATX", "E-ATX"), ("MATX", "mATX"), ("ITX", "ITX")):
@@ -253,7 +332,8 @@ def form_factors(text: str) -> list[str]:
 
 def gpu_model(name: str) -> str | None:
     m = re.search(
-        r"\b(RTX|GTX|RX|ARC)\s*([AB])?\s?(\d{3,4})(\s*TI)?(\s*SUPER)?(\s*XTX|\s*XT)?",
+        # fara litera lipita dupa sufix: "XTREME" nu e XT, "TITAN" nu e Ti
+        r"\b(RTX|GTX|RX|ARC)\s*([AB])?\s?(\d{3,4})(\s*TI(?![A-Z]))?(\s*SUPER(?![A-Z]))?(\s*XTX(?![A-Z])|\s*XT(?![A-Z]))?",
         name,
         re.I,
     )
@@ -314,6 +394,30 @@ def find_brand(name: str) -> str | None:
     return best[1] if best else None
 
 
+NUM = r"\d+(?:[.,]\d+)?"
+# trei dimensiuni la rand: "282 x 115 x 50 mm", "228x123x50mm", "11.5CM*10CM*6.5CM"
+TRIPLE = re.compile(rf"(?<![\d.,])({NUM})\s*(cm|mm)?\s*[x\u00d7*]\s*({NUM})\s*(cm|mm)?\s*[x\u00d7*]\s*({NUM})\s*(cm|mm)?", re.I)
+FAN_SIZES = (80, 90, 92, 120, 135, 140)
+
+
+def triples(text: str) -> list[tuple[tuple[float, float, float], int]]:
+    """Toate tripletele de dimensiuni din text, in mm, cu pozitia la care incep."""
+    out = []
+    for m in TRIPLE.finditer(text):
+        k = 10 if "cm" in [(u or "").lower() for u in m.group(2, 4, 6)] else 1
+        out.append((tuple(float(m.group(i).replace(",", ".")) * k for i in (1, 3, 5)), m.start()))
+    return out
+
+
+def mb_form_hint(name: str) -> str | None:
+    """Formatul dupa numele modelului: B760M / A620AM = mATX, H610I / X870I = Mini-ITX."""
+    n = name.upper()
+    m = re.search(r"\b[ABHXZQW]\d{3}[A-Z]?([MI])\b", n)
+    if not m:
+        return None
+    return "ITX" if m.group(1) == "I" or "M-ITX" in n else "mATX"
+
+
 def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict:
     """Atribute normalizate folosite de verificarea de compatibilitate."""
     a: dict = {}
@@ -325,8 +429,12 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
     if category == "cpu":
         if re.match(r"\s*(set|kit|pachet)\b", name, re.I) or "placa de baza" in name.lower():
             a["bundle"] = True
-        socks = norm_sockets(s.get("Socket", "")) or norm_sockets(name)
-        sock = socks[0] if socks else cpu_socket_from_model(name)
+        # modelul spune sigur socketul; apoi campul Socket; din titlu doar cu LGA / Socket in fata
+        # ("Athlon XP 1700+" nu e LGA1700)
+        sock = cpu_socket_from_model(name)
+        if not sock:
+            socks = norm_sockets(s.get("Socket", "")) or norm_sockets(name, bare=False)
+            sock = socks[0] if socks else None
         if sock:
             a["socket"] = sock
         cores = first_num(s.get("Numar nuclee"))
@@ -348,7 +456,12 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
         if tdp:
             a["tdp"] = int(tdp)
         n = name.upper()
-        if "FARA VIDEO" in n or re.search(r"I[3579]-\d{4,5}K?F\b", n):
+        # fara grafica integrata: spus in titlu, Intel "F" / "KF" (i5-12400F, i3 14100F, Ultra 7 265KF)
+        # si AMD "F" din orice generatie (Ryzen 5 7500F, 8400F). X3D si G / GT / GE nu intra aici.
+        if re.search(r"F[A\u0102]R[A\u0102]\s+(?:PLAC[A\u0102]\s+)?(?:GRAFIC|VIDEO)", n) \
+                or re.search(r"\bI[3579][- ]?\d{4,5}K?F\b", n) \
+                or re.search(r"ULTRA\s+U?\d[\s-]+\d{3}K?F\b", n) \
+                or re.search(r"RYZEN\s+\d\s+(?:PRO\s+)?\d{4}F\b", n):
             a["igpu"] = False
         else:
             m = re.search(r"RYZEN\s+\d\s+([1-5]\d{3})([A-Z0-9]*)", n)
@@ -364,18 +477,27 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
                     break
         if sock:
             a["socket"] = sock
-        ddr = re.findall(r"DDR\s?([345])", name.upper()) or re.findall(
-            r"DDR\s?([345])", " ".join(v for k, v in s.items() if "memorie" in k.lower()).upper()
-        )
+        # DDR: titlul, apoi socketul cand platforma accepta un singur tip (campul de pe eMAG e uneori gresit),
+        # abia apoi specificatiile
+        ddr = re.findall(r"DDR\s?([345])", name.upper())
         if ddr:
             a["ddr"] = int(ddr[0])
         elif sock in ("AM5", "LGA1851"):
             a["ddr"] = 5
         elif sock in ("AM4", "LGA1200"):
             a["ddr"] = 4
-        ff = form_factors(s.get("Format", "")) or form_factors(name)
-        if ff:
-            a["form"] = ff[0]
+        else:
+            ddr = re.findall(r"DDR\s?([345])", " ".join(v for k, v in s.items() if "memorie" in k.lower()).upper())
+            if ddr:
+                a["ddr"] = int(ddr[0])
+        # format: la placi de baza "Mini-ATX" inseamna Mini-ITX. Cand titlul si campul Format se contrazic,
+        # decide numele modelului (B760M, X870I), altfel titlul.
+        ft, fs = form_factors(name, "ITX"), form_factors(s.get("Format", ""), "ITX")
+        if ft and fs and ft[0] != fs[0]:
+            hint = mb_form_hint(name)
+            a["form"] = hint if hint in (ft[0], fs[0]) else ft[0]
+        elif fs or ft:
+            a["form"] = (fs or ft)[0]
         m = re.search(r"\b([ABHXZQW]\d{3})[A-Z]{0,2}\b", name.upper())
         if m:
             a["chipset"] = m.group(1)
@@ -417,17 +539,24 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
         if m:
             a["sata"] = int(m.group(1))
     elif category == "ram":
-        ddr = re.findall(r"DDR\s?([2345])", (s.get("Tip memorie", "") + " " + name).upper()) \
-            or re.findall(r"\bPC([2345])L?-?\d", name.upper())
+        ddr = re.findall(r"DDR\s?([2345])", name.upper()) \
+            or re.findall(r"DDR\s?([2345])", s.get("Tip memorie", "").upper()) \
+            or re.findall(r"\bPC([2345])L?-?\d", name.upper())      # titlul inaintea campului de pe eMAG
         if ddr:
             a["ddr"] = int(ddr[0])
         gbs = [int(x) for x in re.findall(r"(\d+)\s*GB", name, re.I)]
-        kit = re.search(r"(\d)\s*x\s*(\d+)\s*GB", name, re.I)
+        kit = re.search(r"(\d)\s*x\s*(\d+)\s*GB", name, re.I) or re.search(r"\(\s*([2-8])\s*x\s*(\d+)\s*\)", name)
         if kit:
             gbs.append(int(kit.group(1)) * int(kit.group(2)))
             a["kit"] = f"{kit.group(1)} x {kit.group(2)} GB"
         if gbs:
             a["gb"] = max(gbs)
+        if "kit" not in a and gbs:
+            # "Dual Channel Kit" = 2 module, "Quad Channel Kit" = 4; capacitatea din titlu e a intregului kit
+            m = re.search(r"\b(dual|quad)[\s-]*(?:channel(?:[\s-]*kit)?|kit)\b", name, re.I)
+            n = {"dual": 2, "quad": 4}[m.group(1).lower()] if m else 0
+            if n and a["gb"] % n == 0:
+                a["kit"] = f"{n} x {a['gb'] // n} GB"
         mhz = re.search(r"(\d{4})\s*(?:MHz|MT)", name, re.I) or re.search(r"(\d{4})", s.get("Frecventa", ""))
         if mhz:
             a["mhz"] = int(mhz.group(1))
@@ -438,9 +567,19 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
         if model:
             a["model"] = model
             a["maker"] = {"RTX": "nVidia", "GTX": "nVidia", "RX": "AMD", "Arc": "Intel"}[model.split()[0]]
+        # memorie: "8GB" in titlu, apoi "16384MB", "8G" (doar la placi recunoscute), apoi campul Capacitate
         mem = re.search(r"(\d+)\s*GB", name, re.I)
+        mb = re.search(r"(?<![\w.])(\d{4,5})\s*MB\b", name, re.I)
+        g = re.search(r"(?<![\w.])(\d{1,2})\s?G\b", name) if gpu_model(name) or re.search(r"geforce|radeon", name, re.I) else None
+        cap = re.match(r"\s*(\d{1,2})\s*GB", s.get("Capacitate", ""), re.I)
         if mem:
             a["gb"] = int(mem.group(1))
+        elif mb and int(mb.group(1)) % 1024 == 0:
+            a["gb"] = int(mb.group(1)) // 1024
+        elif g and int(g.group(1)) in (1, 2, 3, 4, 6, 8, 10, 11, 12, 16, 20, 24, 32, 48):
+            a["gb"] = int(g.group(1))
+        elif cap:
+            a["gb"] = int(cap.group(1))
         for k, v in s.items():
             kl = k.lower()
             if "sursa" in kl and "recomand" in kl:
@@ -452,17 +591,34 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
                 nums = [x for x in nums if 120 <= x <= 420]
                 if nums:
                     a["length"] = int(max(nums))
+        # pe eMAG datele astea stau de obicei in VALOAREA unui camp ca "Altele" / "Alimentare":
+        # "Sursa recomandata - 550 W Dimensiuni: 282 x 115 x 50 mm"
+        text = " | ".join(f"{k}: {v}" for k, v in s.items())
+        if "psu_rec" not in a:
+            m = re.search(r"(?:surs[a\u0103]|alimentare)\s+recomandat[a\u0103]\s*[-:]?\s*>?\s*(\d{3,4})\s*W"
+                          r"|putere\s+minim[a\u0103]?\s+surs[a\u0103]\s*[-:]?\s*(\d{3,4})\s*W", text, re.I)
+            if m and 200 <= int(m.group(1) or m.group(2)) <= 2000:
+                a["psu_rec"] = int(m.group(1) or m.group(2))
+        if "length" not in a:
+            lm = re.search(r"\bL\s*=\s*(\d{3})\b", text)
+            dims = [max(t) for t, _ in triples(text) + triples(name)] + ([float(lm.group(1))] if lm else [])
+            dims = [x for x in dims if 120 <= x <= 420]         # lungimea e cea mai mare dintre cele trei
+            if dims:
+                a["length"] = int(dims[0])
     elif category == "psu":
+        # puterea: cand titlul si campul de pe eMAG se contrazic, are dreptate titlul ("MAG A850GN ... 850W")
         w = first_num(s.get("Putere sursa (W)"))
-        if not w:
-            m = re.search(r"(\d{3,4})\s*W(?:att)?\b", name, re.I)
-            w = float(m.group(1)) if m else None
+        named = [int(x) for x in re.findall(r"(\d{3,4})\s*W(?:att)?\b", name, re.I)]
+        if named and (not w or int(w) not in named):
+            w = named[0]
         if w:
             a["watts"] = int(w)
         cert = re.search(r"(?:80\s*PLUS|80\+|Cybenetics)\s*(Bronze|Silver|Gold|Platinum|Titanium|White|Standard)", both, re.I)
         if cert:
             a["cert"] = cert.group(1).title()
-        if s.get("Sursa modulara", "").lower().startswith("da") or re.search(r"modular", name, re.I):
+        if re.search(r"\b(?:non|ne)[\s-]?modular", name, re.I):
+            pass                                                # "non-modulara" contine si ea "modular"
+        elif s.get("Sursa modulara", "").lower().startswith("da") or re.search(r"modular", name, re.I):
             a["modular"] = True
         ff = form_factors(s.get("Format", ""))
         if "SFX" in (s.get("Format", "") + name).upper():
@@ -470,16 +626,43 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
         elif ff:
             a["form"] = ff[-1]
     elif category == "case":
-        ff = form_factors(s.get("Format", "") + " " + name)
+        # formatul sursei din pachet ("+ Sursa PC ATX 750W") nu e formatul placilor de baza acceptate
+        nm = re.sub(r"surs[a\u0103](?:\s+(?:pc|de|alimentare))*\s+(?:ATX|SFX)\b|\b(?:ATX|SFX)\s+\d{3,4}\s*W\b", " ", name, flags=re.I)
+        fmt = s.get("Format", "")
+        ff = set(form_factors(fmt))
+        if ff and MINI_ATX.search(fmt):
+            ff.add("ITX")           # intr-o lista de formate ("ATX Micro ATX Mini ATX") eMAG scrie asa Mini-ITX
+        ff.update(form_factors(nm))
         if ff:
-            a["forms"] = ff
+            a["forms"] = [f for f in FORM_ORDER if f in ff]
         for k, v in s.items():
             kl = k.lower()
-            if "placa video" in kl and ("lungime" in kl or "maxim" in kl):
-                w = first_num(v)
-                if w and 150 <= w <= 600:
+            w = first_num(v)
+            if not w:
+                continue
+            if kl == "gpu" or ("placa video" in kl and ("lungime" in kl or "maxim" in kl)) \
+                    or (re.search(r"lungime|length", kl) and re.search(r"video|gpu|vga|grafic", kl)):
+                if 150 <= w <= 600:
                     a["gpu_max"] = int(w)
-        if "cu sursa" in name.lower():
+            elif re.search(r"cooler", kl) and re.search(r"[i\u00ee]n[a\u0103]l[t\u021b]ime|height", kl) and 30 <= w <= 250:
+                a["cooler_max"] = int(w)
+        # aceleasi limite scrise in text liber (titlu sau valoarea unui camp ca "Altele")
+        text = name + " | " + " | ".join(f"{k}: {v}" for k, v in s.items())
+        if "gpu_max" not in a:
+            found = re.findall(r"(?:plac[a\u0103] video|gpu|vga(?: card)?)(?: length)?[^\d;,()|]{0,20}?(\d{3})\s*mm?\b", text, re.I) \
+                + re.findall(r"(\d{3})\s*mm lungime plac[a\u0103] video", text, re.I)
+            found = [int(x) for x in found if 150 <= int(x) <= 600]
+            if found:
+                a["gpu_max"] = max(found)       # valorile mai mici sunt cu radiator / ventilatoare montate in fata
+        if "cooler_max" not in a:
+            found = re.findall(r"(?:[i\u00ee]n[a\u0103]l[t\u021b]ime|height|compatibilitate|cpu)[^\d;,()|]{0,25}?cooler[^\d;,()|]{0,20}?(\d{2,3})\s*mm\b", text, re.I)
+            found = [int(x) for x in found if 30 <= int(x) <= 250]
+            if found:
+                a["cooler_max"] = max(found)
+        low = name.lower()
+        if not re.search(r"f[a\u0103]r[a\u0103]\s+surs", low) and (
+                re.search(r"cu\s+surs[a\u0103]|surs[a\u0103]\s+inclus|surs[a\u0103]\b[^,;+]{0,40}?\d{2,4}\s*w\b", low)
+                or (first_num(s.get("Putere sursa (W)")) or 0) > 0):
             a["has_psu"] = True
         t = (s.get("Tip carcasa", "") + " " + name)
         for rx, label in ((r"full[\s-]*tower", "Full Tower"), (r"mid(dle)?[\s-]*tower", "Middle Tower"),
@@ -514,10 +697,23 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
                     a["rad"] = int(m.group(1))
             a["kind"] = "Lichid (AIO)" if a.get("liquid") else "Aer"
         if a["kind"] == "Aer":
-            dims = [float(x.replace(",", ".")) for x in re.findall(r"\d+(?:[.,]\d+)?", s.get("Dimensiuni (W x D x H mm)", ""))]
-            if len(dims) >= 3 and 20 <= dims[2] <= 200:
-                a["height"] = round(dims[2])
-                h = a["height"]
+            # inaltimea = a treia valoare din tripletul coolerului. Campul incepe uneori cu ventilatorul
+            # ("120 x 120 x 25 mm 110 x 125 x 154"): acel triplet nu conteaza, iar sub 30 mm nu credem
+            # decat daca titlul spune low profile.
+            field = s.get("Dimensiuni (W x D x H mm)", "")
+            low_profile = bool(re.search(r"low[\s-]?profile", name, re.I))
+            h = None
+            for (w, d, t), pos in triples(field):
+                fan = (w == d and round(w) in FAN_SIZES and t <= 38) or re.search(r"(?:ventilator|fan)[^\d]{0,12}$", field[:pos], re.I)
+                if not fan and (30 if not low_profile else 15) <= t <= 200:
+                    h = t
+                    break
+            if h is None:
+                m = re.search(r"(\d{2,3})\s?mm\s+[i\u00ee]n[a\u0103]l[t\u021b]ime|[i\u00ee]n[a\u0103]l[t\u021b]ime\s*:?\s*(\d{2,3})\s?mm", name, re.I)
+                if m and 30 <= int(m.group(1) or m.group(2)) <= 200:
+                    h = int(m.group(1) or m.group(2))
+            if h is not None:
+                a["height"] = h = round(h)
                 a["hclass"] = "pana la 100 mm (low-profile)" if h <= 100 else "101-150 mm" if h <= 150 \
                     else "151-160 mm" if h <= 160 else "peste 160 mm"
             if re.search(r"dual[\s-]?tower|turn dublu|double tower|twin[\s-]?tower", both, re.I):
@@ -546,7 +742,8 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
         a["kind"] = "SSD" if ("SSD" in nu or "SOLID" in nu or "NVME" in nu) else ("HDD" if re.search(r"HDD|HARD", nu) else "SSD")
         if re.search(r"\bUSB|EXTERN|PORTABIL", nu):
             a["kind"] += " extern"
-        m = re.search(r"(\d+(?:[.,]\d+)?)\s*(TB|GB)\b", name, re.I)
+        # capacitatea: numarul nu e lipit de codul modelului ("SA510,2TB", "AG4732TB") si nu e o viteza ("6Gb/s")
+        m = re.search(r"(?<!\w)(\d+(?:[.,]\d+)?)\s*(TB|GB)\b(?!\s*/\s*s)", name, re.I)
         if m:
             v = float(m.group(1).replace(",", "."))
             a["gb"] = int(v * 1000) if m.group(2).upper() == "TB" else int(v)
@@ -554,9 +751,19 @@ def derive_attrs(category: str | None, name: str, specs: dict[str, str]) -> dict
         m = re.search(r"\b(80|92|120|140|200)\s*mm", name, re.I) or re.search(r"(?<!\d)(120|140)(?!\d)", name)
         if m:
             a["size"] = int(m.group(1))
-        m = re.search(r"(?:set|kit|pachet)\s*(?:de\s*)?(\d)|(\d)\s*(?:x\s*1[24]0|buc|in\s*1|-?pack|ventilatoare)", name, re.I)
-        n = int(next(g for g in m.groups() if g)) if m else 1
-        a["pack"] = n if 1 <= n <= 9 else 1
+        # cate ventilatoare sunt in pachet: "set 3 buc", "3 x 120", "Triple Pack", "dual pack", "3-Fan Kit".
+        # "120x120x25mm" e o dimensiune, nu "0 x 120".
+        n = 1
+        for m in re.finditer(r"(?:set|kit|pachet)\s*(?:de\s*)?(\d)(?!\d)|(?<![\dx.])(\d)\s*(?:x\s*1[24]0(?!\s*x)|buc|in\s*1|-?pack|ventilatoare|[\s-]*fan[\s-]*(?:pack|kit))", name, re.I):
+            k = int(next(g for g in m.groups() if g))
+            if 1 <= k <= 9:
+                n = k
+                break
+        else:
+            m = re.search(r"\b(triple|triplu|three|dual|twin|double)[\s-]*(?:fan[\s-]*)?(?:pack|pachet)\b", name, re.I)
+            if m:
+                n = 3 if m.group(1).lower() in ("triple", "triplu", "three") else 2
+        a["pack"] = n
         if re.search(r"RGB", name, re.I):
             a["rgb"] = True
     elif category == "monitor":
@@ -597,9 +804,56 @@ SPEC_CATS = {"cpu", "motherboard", "ram", "gpu", "storage", "psu", "case", "cool
 # ----------------------------------------------------------------------- stocare
 
 def load(path: Path) -> dict:
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
-    return {}
+    """Fisier lipsa = document gol. Fisier care nu poate fi citit = ValueError (nu il inlocuim cu unul gol)."""
+    if not path.exists():
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:          # JSON trunchiat, octeti stricati, fisier blocat
+        raise ValueError(f"{path} nu poate fi citit: {e}") from e
+    if not isinstance(doc, dict):
+        raise ValueError(f"{path} nu contine un obiect JSON")
+    return doc
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Scrie intr-un fisier temporar din acelasi director si il muta peste cel vechi: o oprire la mijloc
+    nu lasa un JSON trunchiat. Nu rescrie fisierul cand continutul e acelasi."""
+    data = text.encode("utf-8")
+    try:
+        if path.read_bytes() == data:
+            return
+    except OSError:
+        pass
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:             # Windows: fisierul e deschis o clipa de alt program
+                if attempt == 4:
+                    raise
+                time.sleep(0.5)
+    finally:
+        # scriere esuata sau intrerupta: nu lasam temporarul in data/ (dupa un os.replace reusit nu mai exista)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def clean_tmp(folder: Path) -> None:
+    """Sterge temporarele ramase de la o rulare oprita brusc in timpul scrierii (altfel ar ajunge in git)."""
+    for stale in folder.rglob("*.json.tmp"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
 
 
 def dump(path: Path, doc: dict) -> None:
@@ -616,7 +870,24 @@ def dump(path: Path, doc: dict) -> None:
             + comma
         )
     lines.append("}}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    write_atomic(path, "\n".join(lines) + "\n")
+
+
+def load_specs(path: Path) -> tuple[dict, dict]:
+    """Specificatiile din cache si, separat, zilele in care am gasit pagini fara tabel (cheia SPEC_EMPTY).
+    Fisierele vechi nu au cheia: intrarile goale din ele se reincearca la prima ocazie."""
+    cache = load(path)
+    tried = cache.pop(SPEC_EMPTY, {})
+    return cache, tried if isinstance(tried, dict) else {}
+
+
+def dump_specs(path: Path, cache: dict, tried: dict) -> None:
+    rows = [f" {json.dumps(k)}: " + json.dumps(cache[k], ensure_ascii=False, separators=(",", ":")) for k in sorted(cache)]
+    tried = {k: tried[k] for k in sorted(tried) if cache.get(k) == {}}
+    if tried:
+        rows.append(f" {json.dumps(SPEC_EMPTY)}: " + json.dumps(tried, separators=(",", ":")))
+    path.parent.mkdir(exist_ok=True)
+    write_atomic(path, "{\n" + ",\n".join(rows) + "\n}\n")
 
 
 def add_point(hist: list, today: str, price: float) -> bool:
@@ -632,31 +903,45 @@ def add_point(hist: list, today: str, price: float) -> bool:
     return len(hist) > 1
 
 
-def update_emag(doc: dict, emag_set: set[str], emag_prices: dict[str, float], checked: set[str], today: str) -> None:
-    """Istoric separat pentru oferta eMAG: p["emag"] = [[data, pret]], p["emag_listed"] = are oferta acum.
+def update_emag(doc: dict, emag_set: set[str], emag_prices: dict[str, float], checked: set[str], today: str,
+                known: bool = True) -> None:
+    """Istoric separat pentru oferta eMAG: p["emag"] = [[data, pret]], p["emag_listed"] = are oferta acum,
+    p["emag_seen"] = ziua in care pretul eMAG a fost citit ultima oara.
 
     emag_set = produse livrate de eMAG (unele sunt vandute de altii si doar livrate de eMAG);
-    checked = produse a caror pagina a fost citita azi; fara pret gasit => nu au oferta eMAG (p["emag_no"]).
+    checked = produse a caror pagina a fost citita azi; fara pret gasit => nu au oferta eMAG (p["emag_no"]);
+    known = listarea eMAG a fost citita pana la capat. Cand nu e (taiata de max_pages_emag, filtru ignorat),
+    lipsa unui produs din emag_set nu dovedeste nimic si lasam ce stiam despre el (daca mai e listat).
     """
     for pnk, p in doc.get("products", {}).items():
         if pnk in emag_prices:
             add_point(p.setdefault("emag", []), today, emag_prices[pnk])
             p.pop("emag_no", None)
             p["emag_listed"] = True
-            continue
-        if pnk in checked:
+            p["emag_seen"] = today
+        elif pnk in checked:
             p["emag_no"] = today
-        # necitit azi (limita de cereri sau verificat recent): pastram ce stiam
-        keep = pnk in emag_set and pnk not in checked and "emag_no" not in p and bool(p.get("emag"))
-        if keep:
-            p["emag_listed"] = True
-        else:
+            p.pop("emag_listed", None)
+        elif pnk in emag_set:
+            # necitit azi (limita de cereri sau verificat recent): pastram ce stiam
+            if "emag_no" not in p and p.get("emag"):
+                p["emag_listed"] = True
+            else:
+                p.pop("emag_listed", None)
+        elif known or not p.get("listed"):
             p.pop("emag_listed", None)
 
 
-def update_history(doc: dict, items: list[dict], today: str) -> tuple[int, int]:
+def update_history(doc: dict, items: list[dict], today: str, complete: bool = True) -> tuple[int, int, int, int]:
+    """Intoarce (noi, pret schimbat, nevazute dar pastrate, disparute acum).
+
+    complete = listarea principala a fost citita pana la capat: ce nu apare in ea a disparut.
+    Altfel (taiata de max_pages) un produs nevazut ramane listat si i se numara rularile ratate in p["miss"];
+    devine disparut abia la MISS_LIMIT rulari la rand. Doua rulari in aceeasi zi se numara o singura data.
+    """
     products = doc.setdefault("products", {})
-    changed = added = 0
+    same_day = str(doc.get("updated") or "")[:10] == today
+    changed = added = kept = gone = 0
     seen = set()
     for it in items:
         seen.add(it["pnk"])
@@ -665,17 +950,139 @@ def update_history(doc: dict, items: list[dict], today: str) -> tuple[int, int]:
             p = products[it["pnk"]] = {"first_seen": today, "history": []}
             added += 1
         p.update(name=it["name"], url=it["url"], img=it["img"], last_seen=today, listed=True)
+        p.pop("miss", None)
         if it.get("seller"):
             p["seller"] = it["seller"]   # cine vinde oferta afisata (pretul e al acestui vanzator)
         if add_point(p["history"], today, it["price"]):
             changed += 1
     for pnk, p in products.items():
-        if pnk not in seen:
+        if pnk in seen:
+            continue
+        if not p.get("listed"):
+            p.pop("miss", None)
+            continue
+        miss = int(p.get("miss", 0))
+        if not complete and not (same_day and (miss or p.get("last_seen") == today)):
+            miss += 1
+        if complete or miss >= MISS_LIMIT:
             p["listed"] = False
-    return added, changed
+            p.pop("miss", None)
+            gone += 1
+        else:
+            if miss:
+                p["miss"] = miss
+            kept += 1
+    return added, changed, kept, gone
 
 
 # --------------------------------------------------------------------------- main
+
+def read_search(s: dict, doc: dict, cfg: dict, delay: float, offer_budget: int, pending_specs: dict, now: datetime) -> None:
+    """Citeste listarea unei cautari si aduce documentul la zi. Orice exceptie = documentul nu trebuie pastrat
+    (apelantul lucreaza pe o copie)."""
+    today = now.strftime("%Y-%m-%d")
+    items, complete = scrape_search(s, delay)
+    if not items:
+        raise RuntimeError("niciun produs gasit")
+    prods = doc.get("products", {})
+    was_listed = sum(1 for p in prods.values() if p.get("listed"))
+    if not complete:
+        print(f"  listarea are mai mult de {int(s.get('max_pages', 5))} pagini (max_pages): citita partial")
+    elif was_listed >= 40 and len(items) < was_listed / 2:
+        # "capat" atins suspect de devreme (paginare schimbata?): nu scoatem jumatate din produse pe baza lui
+        print(f"  ATENTIE: listarea s-a terminat dupa doar {len(items)} produse (erau {was_listed}); o tratez ca incompleta",
+              file=sys.stderr)
+        complete = False
+
+    # a doua trecere: produsele care au si oferta eMAG (plafon propriu: max_pages_emag)
+    emag_set, emag_prices, emag_known, eurl = set(), {}, False, emag_url(s["url"])
+    have_sellers = any(it["seller"] for it in items)
+    if eurl:
+        time.sleep(delay)
+        cap = int(s.get("max_pages_emag", cfg.get("max_pages_emag", 20)))
+        share = lambda its: sum(1 for it in its if it["seller"] == "eMAG") / max(1, len(its))
+        # dupa 6 pagini se vede daca filtrul e respectat; daca nu, nu mai citim restul degeaba.
+        # Verdictul se da doar pe aceste prime pagini: mai departe in listare pot fi multe produse vandute
+        # de altii si doar livrate de eMAG, iar ele nu arata ca filtrul ar fi ignorat
+        head = {}               # cate produse erau adunate la sfarsitul paginii 6
+
+        def stop(its: list[dict], n: int) -> bool:
+            if n != 6:
+                return False
+            head["n"] = len(its)
+            return share(its) < 0.5
+
+        eitems, ecomplete = scrape_search({**s, "url": eurl, "max_pages": cap}, delay, stop_if=stop)
+        if not eitems:
+            print("  listarea eMAG a venit goala; las ofertele eMAG cum erau", file=sys.stderr)
+        elif not any(it["seller"] for it in eitems):
+            have_sellers = False
+        elif share(eitems[:head.get("n", len(eitems))]) < 0.5:
+            print("  filtrul eMAG pare ignorat de site; sar peste preturile eMAG", file=sys.stderr)
+        else:
+            emag_known = ecomplete
+            if not ecomplete:
+                print(f"  ATENTIE: listarea eMAG nu s-a terminat in {cap} pagini (max_pages_emag); "
+                      "ofertele eMAG nevazute raman cum erau", file=sys.stderr)
+            known = {it["pnk"] for it in items}
+            for it in eitems:
+                emag_set.add(it["pnk"])
+                if it["pnk"] not in known:
+                    items.append(it)
+            print(f"  livrate de eMAG: {len(emag_set)}")
+    for it in items:
+        if it["seller"] == "eMAG":
+            emag_set.add(it["pnk"])
+            emag_prices[it["pnk"]] = it["price"]
+    added, changed, kept, gone = update_history(doc, items, today, complete)
+
+    if not have_sellers:
+        # fara vanzatori nu stim care oferta e a eMAG: nu atingem emag / emag_listed / emag_no
+        print("  ATENTIE: vanzatorii lipsesc din listare (structura paginii s-a schimbat?); "
+              "ofertele eMAG raman cum erau", file=sys.stderr)
+    else:
+        # pretul eMAG cand oferta afisata e a altui vanzator: din pagina produsului
+        # cele fara oferta eMAG la ultima verificare se recitesc doar o data pe saptamana
+        recent = (now - timedelta(days=7)).strftime("%Y-%m-%d")
+        prods = doc.get("products", {})
+        todo = [it for it in items if it["pnk"] in emag_set and it["pnk"] not in emag_prices
+                and prods.get(it["pnk"], {}).get("emag_no", "") < recent]
+        if not emag_known:
+            # listarea eMAG nu e de incredere azi: produsele care aveau oferta eMAG si acum sunt afisate
+            # la alt vanzator se verifica direct pe pagina lor, ca sa nu ramana cu un pret eMAG vechi
+            todo += [it for it in items if it["pnk"] not in emag_set and it["pnk"] not in emag_prices
+                     and prods.get(it["pnk"], {}).get("emag_listed")]
+        # cele mai vechi verificari intai, ca limita de cereri sa nu lase mereu aceleasi produse pe dinafara
+        todo.sort(key=lambda it: prods.get(it["pnk"], {}).get("emag_seen", ""))
+        checked: set[str] = set()
+        for it in todo[:offer_budget]:
+            time.sleep(delay)
+            try:
+                page = fetch(it["url"])
+            except Blocked:
+                raise
+            except Exception as e:
+                print(f"  oferta eMAG necitita pentru {it['name'][:50]}: {e}", file=sys.stderr)
+                continue
+            if not is_product_page(page):
+                if looks_blocked(page):
+                    raise Blocked(f"pagina de produs arata a verificare anti-robot: {it['url']}")
+                print(f"  oferta eMAG necitita pentru {it['name'][:50]}: nu e o pagina de produs", file=sys.stderr)
+                continue
+            checked.add(it["pnk"])
+            price = parse_emag_offer(page)
+            if price:
+                emag_prices[it["pnk"]] = price
+            if s.get("category") in SPEC_CATS:
+                pending_specs[it["pnk"]] = parse_specs(page)   # tot am pagina, iau si specificatiile
+        if todo:
+            print(f"  vandute de altii, verificate pentru oferta eMAG: {len(checked)} (gasite {sum(1 for it in todo if it['pnk'] in emag_prices)}, ramase {len(todo) - len(checked)})")
+        update_emag(doc, emag_set, emag_prices, checked, today, emag_known)
+    doc["updated"] = now.strftime("%Y-%m-%d %H:%M")
+    doc["complete"] = complete
+    print(f"  total {len(items)} | noi {added} | pret schimbat {changed} | nevazute, pastrate {kept} | disparute {gone}"
+          + ("" if complete else " | listare partiala"))
+
 
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
@@ -693,142 +1100,134 @@ def main() -> int:
     delay = float(cfg.get("delay_seconds", 2))
     spec_budget = args.specs if args.specs is not None else int(cfg.get("max_spec_fetches_per_search", 40))
     offer_budget = int(cfg.get("max_emag_offer_fetches_per_search", 60))
-    now = datetime.now(RO_TZ)
-    today = now.strftime("%Y-%m-%d")
     DATA.mkdir(exist_ok=True)
+    clean_tmp(DATA)
+    try:
+        old_index = load(DATA / "index.json")
+    except ValueError as e:
+        print(f"ATENTIE: {e}; il refac din fisierele de date", file=sys.stderr)
+        old_index = {}
+    old_entries = {e.get("id"): e for e in old_index.get("searches", []) if isinstance(e, dict)}
 
     index = []
     failed = 0
     blocked = False
+    stamps = []                 # "updated" al cautarilor citite cu succes in aceasta rulare
     for s in cfg["searches"]:
         path = DATA / f"{s['id']}.json"
-        doc = load(path)
+        try:
+            doc = load(path)
+        except ValueError as e:
+            # nu il suprascriem cu un document gol: ramane cum e pana il repara cineva (ex. git checkout)
+            print(f"[{s['id']}] FISIER STRICAT, sar peste aceasta cautare: {e}", file=sys.stderr)
+            failed += 1
+            if s["id"] in old_entries:
+                index.append(old_entries[s["id"]])
+            continue
         doc.update(id=s["id"], name=s["name"], category=s.get("category"), url=s["url"])
         run = not args.only or args.only == s["id"]
+        now = ro_now()          # ziua se ia pe fiecare cautare: o rulare care trece de miezul noptii nu stampileaza gresit
+        today = now.strftime("%Y-%m-%d")
         pending_specs: dict[str, dict] = {}
+        broken = False          # cautarea a esuat in aceasta rulare: fisierul ei ramane exact cum era
         if run and not args.no_listing and not blocked:
             print(f"[{s['id']}] {s['name']}")
+            work = copy.deepcopy(doc)       # documentul se inlocuieste doar daca toata cautarea a reusit
             try:
-                items = scrape_search(s, delay)
-                if not items:
-                    raise RuntimeError("niciun produs gasit")
-                # a doua trecere: produsele care au si oferta eMAG
-                emag_set, emag_prices, eurl = set(), {}, emag_url(s["url"])
-                if eurl:
-                    time.sleep(delay)
-                    eitems = scrape_search({**s, "url": eurl}, delay)
-                    share = sum(1 for it in eitems if it["seller"] == "eMAG") / max(1, len(eitems))
-                    if eitems and share < 0.5:
-                        print("  filtrul eMAG pare ignorat de site; sar peste preturile eMAG", file=sys.stderr)
-                    else:
-                        known = {it["pnk"] for it in items}
-                        for it in eitems:
-                            emag_set.add(it["pnk"])
-                            if it["pnk"] not in known:
-                                items.append(it)
-                        print(f"  livrate de eMAG: {len(emag_set)}")
-                for it in items:
-                    if it["seller"] == "eMAG":
-                        emag_set.add(it["pnk"])
-                        emag_prices[it["pnk"]] = it["price"]
-                added, changed = update_history(doc, items, today)
-                # pretul eMAG cand oferta afisata e a altui vanzator: din pagina produsului
-                # cele fara oferta eMAG la ultima verificare se recitesc doar o data pe saptamana
-                recent = (now - timedelta(days=7)).strftime("%Y-%m-%d")
-                prods = doc.get("products", {})
-                todo = [it for it in items if it["pnk"] in emag_set and it["pnk"] not in emag_prices
-                        and prods.get(it["pnk"], {}).get("emag_no", "") < recent]
-                checked: set[str] = set()
-                for it in todo[:offer_budget]:
-                    time.sleep(delay)
-                    try:
-                        page = fetch(it["url"])
-                    except Blocked:
-                        raise
-                    except Exception as e:
-                        print(f"  oferta eMAG necitita pentru {it['name'][:50]}: {e}", file=sys.stderr)
-                        continue
-                    checked.add(it["pnk"])
-                    price = parse_emag_offer(page)
-                    if price:
-                        emag_prices[it["pnk"]] = price
-                    if s.get("category") in SPEC_CATS:
-                        pending_specs[it["pnk"]] = parse_specs(page)   # tot am pagina, iau si specificatiile
-                if todo:
-                    print(f"  vandute de altii, verificate pentru oferta eMAG: {len(checked)} (gasite {sum(1 for it in todo if it['pnk'] in emag_prices)}, ramase {len(todo) - len(checked)})")
-                update_emag(doc, emag_set, emag_prices, checked, today)
-                doc["updated"] = now.strftime("%Y-%m-%d %H:%M")
-                print(f"  total {len(items)} | noi {added} | pret schimbat {changed}")
+                read_search(s, work, cfg, delay, offer_budget, pending_specs, now)
+                doc = work
+                stamps.append(doc["updated"])
             except Blocked as e:
                 print(f"  BLOCAT: {e}", file=sys.stderr)
-                blocked = True
+                blocked = broken = True
                 failed += 1
             except Exception as e:  # o cautare stricata nu le opreste pe celelalte
-                print(f"  EROARE: {e}", file=sys.stderr)
+                print(f"  EROARE: {e} (datele acestei cautari raman cum erau)", file=sys.stderr)
+                broken = True
                 failed += 1
             time.sleep(delay)
 
-        # specificatii pentru produsele noi (o singura data per produs)
+        # specificatii pentru produsele noi (o singura data per produs; paginile fara tabel se reincearca rar)
         cat = s.get("category")
         spec_path = DATA / "specs" / f"{s['id']}.json"
-        cache = load(spec_path) if cat in SPEC_CATS else {}
-        fresh = {k: v for k, v in pending_specs.items() if k not in cache}
-        cache.update(fresh)
-        if run and cat in SPEC_CATS and not blocked:
-            todo = [
-                (pnk, p) for pnk, p in doc.get("products", {}).items()
-                if p.get("listed") and pnk not in cache and p.get("url")
-            ]
-            done = len(fresh)
-            for pnk, p in todo[:spec_budget]:
-                try:
-                    cache[pnk] = parse_specs(fetch(p["url"]))
-                    done += 1
-                except Blocked as e:
-                    print(f"  BLOCAT la specificatii: {e}", file=sys.stderr)
-                    blocked = True
-                    break
-                except Exception as e:
-                    print(f"  specificatii esuate pentru {p['name'][:50]}: {e}", file=sys.stderr)
-                    cache[pnk] = {}
-                time.sleep(delay)
-            if todo:
-                print(f"  specificatii: {done} descarcate, {len(todo) - done} ramase")
-            if done:
-                spec_path.parent.mkdir(exist_ok=True)
-                spec_path.write_text(
-                    "{\n" + ",\n".join(
-                        f" {json.dumps(k)}: " + json.dumps(cache[k], ensure_ascii=False, separators=(",", ":"))
-                        for k in sorted(cache)
-                    ) + "\n}\n", encoding="utf-8", newline="\n")
-        for pnk, p in doc.get("products", {}).items():
+        cache: dict | None = {}
+        tried: dict = {}
+        if cat in SPEC_CATS:
+            try:
+                cache, tried = load_specs(spec_path)
+            except ValueError as e:
+                print(f"[{s['id']}] FISIER STRICAT, nu citesc si nu scriu specificatii: {e}", file=sys.stderr)
+                failed += 1
+                cache = None
+        if cache is not None and cat in SPEC_CATS:
+            before = (json.dumps(cache, sort_keys=True), json.dumps(tried, sort_keys=True))
+            for pnk, specs in pending_specs.items():        # pagini de produs valide, citite pentru oferta eMAG
+                if pnk not in cache or (specs and not cache[pnk]):
+                    cache[pnk] = specs
+                    if not specs:
+                        tried[pnk] = today
+            if run and not blocked:
+                retry = (now - timedelta(days=SPEC_RETRY_DAYS)).strftime("%Y-%m-%d")
+                listed = [(pnk, p) for pnk, p in doc.get("products", {}).items() if p.get("listed") and p.get("url")]
+                todo = [x for x in listed if x[0] not in cache] \
+                    + [x for x in listed if cache.get(x[0]) == {} and tried.get(x[0], "") < retry]
+                done = 0
+                for pnk, p in todo[:spec_budget]:
+                    try:
+                        page = fetch(p["url"])
+                        if not is_product_page(page):
+                            if looks_blocked(page):
+                                raise Blocked(f"pagina de produs arata a verificare anti-robot: {p['url']}")
+                            raise RuntimeError("nu e o pagina de produs")
+                        cache[pnk] = parse_specs(page)
+                        if not cache[pnk]:
+                            tried[pnk] = today              # pagina buna, dar fara tabel: reincercam peste cateva zile
+                        done += 1
+                    except Blocked as e:
+                        print(f"  BLOCAT la specificatii: {e}", file=sys.stderr)
+                        blocked = True
+                        break
+                    except Exception as e:
+                        print(f"  specificatii esuate pentru {p['name'][:50]}: {e}", file=sys.stderr)
+                        if isinstance(e, urllib.error.HTTPError) and e.code in (404, 410):
+                            cache[pnk], tried[pnk] = {}, today      # pagina nu mai exista: raspuns clar, nu o eroare de retea
+                        # altfel (retea, timeout, pagina ciudata) nu tinem minte nimic: se reincearca la rularea urmatoare
+                    time.sleep(delay)
+                if todo:
+                    print(f"  specificatii: {done} descarcate, {len(todo) - done} ramase")
+            if before != (json.dumps(cache, sort_keys=True), json.dumps(tried, sort_keys=True)):
+                dump_specs(spec_path, cache, tried)
+        for pnk, p in doc.get("products", {}).items() if not broken else ():
             p.pop("specs_ok", None)
-            if cat:
-                p["attrs"] = derive_attrs(cat, p["name"], cache.get(pnk, {}))
+            if cat and (cache is not None or "attrs" not in p):     # fara cache citibil pastram atributele existente
+                p["attrs"] = derive_attrs(cat, p["name"], (cache or {}).get(pnk, {}))
 
         if doc.get("products"):
-            dump(path, doc)
-            index.append(
-                {
-                    "id": s["id"],
-                    "name": s["name"],
-                    "category": s.get("category"),
-                    "url": s["url"],
-                    "updated": doc.get("updated"),
-                    "count": sum(1 for p in doc["products"].values() if p.get("listed")),
-                }
-            )
+            if not broken:
+                dump(path, doc)
+            entry = {
+                "id": s["id"],
+                "name": s["name"],
+                "category": s.get("category"),
+                "url": s["url"],
+                "updated": doc.get("updated"),
+                "count": sum(1 for p in doc["products"].values() if p.get("listed")),
+            }
+            if "complete" in doc:
+                entry["complete"] = doc["complete"]
+            index.append(entry)
 
-    if blocked and not any(i.get("updated", "").startswith(today) for i in index):
-        print("eMAG a blocat cererile de pe aceasta adresa. Nimic de actualizat.", file=sys.stderr)
-        return 2
-    (DATA / "index.json").write_text(
-        json.dumps({"generated": now.strftime("%Y-%m-%d %H:%M"), "searches": index},
-                   ensure_ascii=False, indent=1) + "\n",
-        encoding="utf-8", newline="\n",
-    )
+    # "generated" = ultima citire reusita de preturi; nu se schimba cand nu s-a citit nicio listare
+    # (--no-listing, totul blocat sau fara retea)
+    generated = max(stamps) if stamps else old_index.get("generated") \
+        or max((i.get("updated") or "" for i in index), default="")
+    if index:
+        write_atomic(DATA / "index.json",
+                     json.dumps({"generated": generated, "searches": index}, ensure_ascii=False, indent=1) + "\n")
     if blocked:
-        print("eMAG a blocat cererile de pe aceasta adresa. Datele existente au ramas neschimbate.", file=sys.stderr)
+        print("eMAG a blocat cererile de pe aceasta adresa. "
+              + (f"{len(stamps)} cautari au fost salvate inainte de blocare; restul au ramas neschimbate."
+                 if stamps else "Nimic de actualizat."), file=sys.stderr)
         return 2
     return 1 if failed else 0
 

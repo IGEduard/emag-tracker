@@ -13,7 +13,7 @@
         { "label": "AMD Ryzen 7 9850X3D", "tier": "Vârf, mai nou", "match": ["9850x3d"], "why": "Varianta mai nouă a lui 9800X3D; unele ghiduri o pun deja pe primul loc, dar diferența e mică." },
         { "label": "Intel Core Ultra 5 250K Plus", "tier": "Clasa de mijloc", "match": ["ultra\\s?5\\s?250k"], "why": "Cea mai des întâlnită alegere de mijloc: performanță bună în jocuri și mult mai bună în aplicații." },
         { "label": "AMD Ryzen 5 7600X", "tier": "Buget pe AM5", "match": ["7600x(?!3d)"], "why": "Opțiune de buget pe platforma actuală AM5, cu posibilitate de upgrade ulterior." },
-        { "label": "AMD Ryzen 5 5500", "tier": "Buget minim", "match": ["ryzen\\s?5\\s?5500(?!f)"], "why": "Apare des ca cel mai ieftin procesor care merită cumpărat; platformă veche (AM4, DDR4)." },
+        { "label": "AMD Ryzen 5 5500", "tier": "Buget minim", "match": ["ryzen\\s?5\\s?5500(?![a-z0-9])"], "why": "Apare des ca cel mai ieftin procesor care merită cumpărat; platformă veche (AM4, DDR4)." },
         { "label": "AMD Ryzen 9 9950X3D / 9950X3D2", "tier": "Jocuri + lucru", "match": ["9950x3d"], "why": "Pentru cine vrea și gaming de vârf și multe nuclee pentru randări sau programare." }
       ]
     },
@@ -24,7 +24,7 @@
         { "name": "TechRepublic – Best CPU coolers 2026", "url": "https://www.techrepublic.com/article/news-best-cpu-coolers-2026/" }
       ],
       "picks": [
-        { "label": "Thermalright Peerless Assassin 120 SE", "tier": "Raport preț/performanță", "match": ["peerless assassin 120"], "why": "Cea mai constantă recomandare: turn dublu foarte ieftin, printre cele mai bune coolere pe aer testate de Tom's Hardware." },
+        { "label": "Thermalright Peerless Assassin 120 SE", "tier": "Raport preț/performanță", "match": ["peerless assassin 120\\s?se\\b"], "why": "Cea mai constantă recomandare: turn dublu foarte ieftin, printre cele mai bune coolere pe aer testate de Tom's Hardware." },
         { "label": "Thermalright Royal Pretor 130", "tier": "Cel mai bun pe aer", "match": ["royal pretor"], "why": "Numit de Tom's Hardware cel mai bun cooler pe aer disponibil; e mare, verifică înălțimea carcasei." },
         { "label": "Arctic Freezer 36", "tier": "Alegerea PC Gamer", "match": ["freezer 36"], "why": "Primul loc la PC Gamer: turn simplu cu două ventilatoare, printre cele mai bune rezultate în testele lor." },
         { "label": "Noctua NH-D15 G2", "tier": "Premium, silențios", "match": ["nh-d15\\s?g2"], "why": "Reperul premium; testele citate îl pun printre cele mai puternice coolere pe aer, dar modele mult mai ieftine ajung aproape de el." },
@@ -42,7 +42,7 @@
         { "label": "MSI MAG B860 Tomahawk WiFi", "tier": "Intel LGA1851 – buget bun", "match": ["b860 tomahawk"], "why": "Alegerea Tom's Hardware pentru B860: alternativă mai ieftină la Z890 pentru Core Ultra 200." },
         { "label": "Gigabyte B860 AORUS ELITE WIFI7", "tier": "Intel LGA1851 – mijloc", "match": ["b860 a(orus)? elite", "wifi\\s?7"], "why": "Wi-Fi 7, rețea 2.5G, trei sloturi M.2 și alimentare solidă pentru procesoarele Core Ultra 200 obișnuite." },
         { "label": "MSI MAG B850 Tomahawk Max WiFi", "tier": "AMD AM5 – cea mai bună valoare", "match": ["b850 tomahawk"], "why": "Descrisă ca placa pe care ar pune-o în majoritatea PC-urilor de gaming construite în 2026." },
-        { "label": "Gigabyte X870 AORUS ELITE WIFI7", "tier": "AMD AM5 – X870", "match": ["x870 a(orus)? elite"], "why": "Considerată cel mai bun echilibru între preț, dotări și performanță dintre plăcile AM5 testate." },
+        { "label": "Gigabyte X870 AORUS ELITE WIFI7", "tier": "AMD AM5 – X870", "match": ["x870 a(orus)? elite"], "not": "elite\\s?x", "why": "Considerată cel mai bun echilibru între preț, dotări și performanță dintre plăcile AM5 testate." },
         { "label": "ASRock X870E Challenger WiFi", "tier": "AMD AM5 – X870E accesibil", "match": ["x870e challenger"], "why": "Placă X870E cu dotări multe, fără prețul obișnuit al acestui chipset." }
       ]
     },
@@ -53,10 +53,10 @@
         { "name": "PC Gamer – Best RAM for gaming", "url": "https://www.pcgamer.com/best-ddr4-ram" }
       ],
       "picks": [
-        { "label": "G.Skill Trident Z5 Neo 32 GB DDR5-6000 CL30", "tier": "Cea mai bună per total", "match": ["trident z5 neo", "6000"], "why": "Prima alegere la TechRepublic; DDR5-6000 CL30 e considerat punctul optim pentru jocuri, mai ales pe AMD." },
-        { "label": "Corsair Vengeance 32 GB DDR5-6000", "tier": "Profil XMP + EXPO", "match": ["vengeance", "ddr5", "6000", "32\\s?gb"], "why": "Recomandată pentru suportul ambelor profile (Intel XMP și AMD EXPO); verifică latența exactă (CL30 sau CL36)." },
-        { "label": "Kingston Fury Beast 32 GB DDR5-6000", "tier": "Profil scund", "match": ["fury beast", "ddr5", "6000", "32\\s?gb"], "why": "Module joase, bune când cooler-ul trece peste sloturile de memorie." },
-        { "label": "Patriot Viper Venom 32 GB DDR5-6000", "tier": "Valoare", "match": ["viper venom", "6000", "32\\s?gb"], "why": "Apare ca cea mai bună valoare la latență CL30." },
+        { "label": "G.Skill Trident Z5 Neo 32 GB DDR5-6000 CL30", "tier": "Cea mai bună per total", "match": ["trident z5 neo", "6000", "32\\s?gb", "2\\s?x\\s?16", "\\bcl?\\s?30\\b"], "why": "Prima alegere la TechRepublic; DDR5-6000 CL30 e considerat punctul optim pentru jocuri, mai ales pe AMD." },
+        { "label": "Corsair Vengeance 32 GB DDR5-6000", "tier": "Profil XMP + EXPO", "match": ["vengeance", "ddr5", "6000", "32\\s?gb", "2\\s?x\\s?16"], "why": "Recomandată pentru suportul ambelor profile (Intel XMP și AMD EXPO); verifică latența exactă (CL30 sau CL36)." },
+        { "label": "Kingston Fury Beast 32 GB DDR5-6000", "tier": "Profil scund", "match": ["fury beast", "ddr5", "6000", "32\\s?gb", "2\\s?x\\s?16"], "why": "Module joase, bune când cooler-ul trece peste sloturile de memorie." },
+        { "label": "Patriot Viper Venom 32 GB DDR5-6000", "tier": "Valoare", "match": ["viper venom", "6000", "32\\s?gb", "2\\s?x\\s?16"], "why": "Apare ca cea mai bună valoare la latență CL30." },
         { "label": "Crucial Pro DDR5-6000", "tier": "Simplă și de încredere", "match": ["crucial pro", "6000"], "why": "Lăudată pentru echilibrul dintre viteză, fiabilitate și preț." }
       ]
     },
@@ -85,7 +85,7 @@
       ],
       "picks": [
         { "label": "AMD Radeon RX 9070 XT", "tier": "Cea mai bună per total", "match": ["rx\\s?9070\\s?xt"], "why": "Numită cea mai bună placă per total de Club386." },
-        { "label": "AMD Radeon RX 9070", "tier": "1440p – valoare", "match": ["rx\\s?9070(?!\\s?xt)"], "why": "Alegerea de mijloc la PCGamesN; printre cele mai bune valori pentru 1440p." },
+        { "label": "AMD Radeon RX 9070", "tier": "1440p – valoare", "match": ["rx\\s?9070(?!\\s?(xt|gre))"], "why": "Alegerea de mijloc la PCGamesN; printre cele mai bune valori pentru 1440p." },
         { "label": "nVidia GeForce RTX 5070", "tier": "1440p – valoare", "match": ["rtx\\s?5070(?!\\s?ti)"], "why": "Recomandată alături de RX 9070 ca valoare bună pentru 1440p." },
         { "label": "AMD Radeon RX 9060 XT 16 GB", "tier": "Buget AMD", "match": ["9060\\s?xt", "16\\s?gb"], "why": "Cea mai bună alegere AMD de buget după TechRadar; ia varianta de 16 GB." },
         { "label": "Intel Arc B580", "tier": "Buget", "match": ["arc\\s?b580|\\bb580\\b"], "why": "Placa de buget care iese în evidență la TechRadar, capabilă și de 1440p." },
@@ -115,7 +115,7 @@
         { "name": "PC Gamer – Best PC cases", "url": "https://www.pcgamer.com/the-best-atx-mid-tower-pc-cases/" }
       ],
       "picks": [
-        { "label": "Fractal Design Meshify 2", "tier": "Airflow", "match": ["meshify 2"], "why": "Dată ca exemplu de carcasă orientată pe flux de aer: panou frontal din plasă și multe locuri de ventilatoare." },
+        { "label": "Fractal Design Meshify 2", "tier": "Airflow", "match": ["meshify 2"], "not": "\\b(compact|mini|nano|xl|lite)\\b", "why": "Dată ca exemplu de carcasă orientată pe flux de aer: panou frontal din plasă și multe locuri de ventilatoare." },
         { "label": "Lian Li Lancool III", "tier": "Airflow, spațioasă", "match": ["lancool\\s?(iii|3)\\b"], "why": "Alt exemplu des citat pentru flux de aer foarte bun." },
         { "label": "NZXT H5 Flow", "tier": "Compactă", "match": ["h5 flow"], "why": "Apare în mai multe topuri de carcase cu flux de aer bun, la mărime medie." },
         { "label": "Fractal Design Terra", "tier": "Mini-ITX", "match": ["fractal.*terra"], "why": "Printre alegerile de top PC Gamer pentru sisteme mici." },

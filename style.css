@@ -101,11 +101,14 @@ input[type=checkbox] { width: 16px; height: 16px; padding: 0; margin: 0; flex: n
 .seller { display: inline-block; font-size: var(--fs-xs); color: var(--muted); margin-left: var(--s1); white-space: nowrap; }   /* inline-block: rândul se poate rupe între etichete */
 .seller.emag { color: var(--good); font-weight: 600; }
 .seller.noemag { color: var(--warn); }
+.seller.wrap { white-space: normal; }   /* etichete lungi („la eMAG: …, mai ieftin cu …”): se rup pe rânduri în loc să iasă din card */
 .shop-link { display: inline-block; font-size: var(--fs-xs); margin-left: var(--s2); white-space: nowrap; }
 .toolbar .check { margin: 0; }
 .badge { display: inline-block; font-size: var(--fs-xs); font-weight: 600; padding: 1px 7px; border-radius: var(--radius-pill);
   margin-left: var(--s2); background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good); }
 .badge.off { background: var(--chip); color: var(--muted); }
+.badge.stale { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }   /* preț vechi: produs dispărut sau necitit la ultima actualizare */
+.stale-note { color: var(--warn); font-size: var(--fs-sm); }
 .pill { padding: 6px var(--s3); border-radius: var(--radius-pill); border: 1px solid var(--line); background: var(--panel);
   color: var(--text); text-decoration: none; font-weight: 600; }
 .pill.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
