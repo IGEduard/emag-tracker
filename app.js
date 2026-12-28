@@ -203,6 +203,10 @@ const cur = p => { const h = priceHist(p); return h[h.length - 1][1]; };
 
 /* ------------------------------------------------------------------ grafice */
 
+const narrow = () => matchMedia('(max-width: 900px)').matches;   // același prag ca în style.css
+
+let lastRoute = null;
+
 function chart(p, w, h, detailed) {
   const hist = priceHist(p);
   const end = p.listed ? today() : p.last_seen;
@@ -246,7 +250,7 @@ function detailRow(p, cols) {
     return `<tr><td>${dfmt(pt[0])}</td><td class="num">${esc(lei(pt[1]))}</td>` +
       `<td class="num ${d < 0 ? 'down' : d > 0 ? 'up' : ''}">${older ? (d > 0 ? '+' : '') + esc(lei(d)) : ''}</td></tr>`;
   }).join('');
-  return `<tr class="detail"><td colspan="${cols}"><div class="detail-grid">${chart(p, 900, 240, true)}
+  return `<tr class="detail"><td colspan="${cols}"><div class="detail-grid">${narrow() ? chart(p, 380, 200, true) : chart(p, 900, 240, true)}
     <table><thead><tr><th>Data</th><th class="num">Preț</th><th class="num">Diferență</th></tr></thead><tbody>${pts}</tbody></table>
     </div></td></tr>`;
 }
@@ -873,7 +877,9 @@ function route() {
   stampBuild();
   const tab = page === 'alege' ? 'build' : page;
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
-  window.scrollTo(0, 0);
+  const where = location.hash.split('?')[0];
+  if (where !== lastRoute) window.scrollTo(0, 0);   // o bifă care doar redesenează pagina nu te mai aruncă sus
+  lastRoute = where;
   if (page === 'alege') renderPick(arg);
   else if (page === 'preturi') renderPrices(decodeURIComponent(arg || ''));
   else if (page === 'favorite') renderFavs();
