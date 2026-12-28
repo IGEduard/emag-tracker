@@ -52,6 +52,11 @@ iar cele fără ofertă eMAG nu apar în liste.
 - **Dispărut** înseamnă acum „nu mai apare ca vândut de eMAG” (de obicei nu mai e în stoc): produsul iese din
   liste în ziua în care nu mai apare în listarea eMAG. În build și la favorite rămâne, marcat „nu mai apare ca
   vândut de eMAG din … – preț vechi”; în Prețuri îl vezi cu bifa „și cele care nu mai apar ca vândute de eMAG”.
+- eMAG repetă uneori produse între paginile aceleiași listări, iar altele lipsesc atunci din citire. Scraperul
+  compară câte produse diferite a citit cu totalul pe care îl declară pagina („992 de produse”). Dacă a citit mai
+  puține și a văzut produse repetate (sau, fără repetări, îi lipsesc mai mult de 2 produse și mai mult de 0,5% din
+  total), în ziua aceea niciun produs nu e scos din liste doar pentru că lipsește din citire: iese la prima citire
+  întreagă în care nu apare sau, dacă citirile rămân scurte, abia după 3 zile la rând în care nu apare.
 - Un produs care a avut preț eMAG se păstrează, cu istoricul lui, 120 de zile după ce a dispărut
   (`prune_days_emag`); dacă revine în stoc, istoricul continuă.
 - Produsele altor vânzători (fără preț eMAG vreodată) nu apar în liste. Dacă erau deja în build sau la favorite,

@@ -7,6 +7,9 @@ preturilor in data/<id>.json si extrage atributele de compatibilitate
 Cu "emag_only": true in config.json se citeste doar listarea filtrata "Livrat de eMAG", pana la capatul ei:
 un produs care nu mai apare in ea nu mai e in stoc la eMAG. Produsele disparute se sterg din fisier abia dupa
 prune_days zile (prune_days_emag daca au avut vreodata pret eMAG).
+eMAG repeta uneori produse intre paginile unei listari, iar altele lipsesc atunci din citire: numarul de produse
+diferite citite se compara cu totalul pe care il declara pagina (listing_total); o citire prea scurta e socotita
+incompleta si nu scoate niciun produs din listare (vezi scrape_search).
 Cu "emag_offer_checks": false pe o cautare nu se mai deschid paginile de produs ale cardurilor vandute de altii
 (vezi offer_checks).
 
@@ -37,6 +40,9 @@ UA = (
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 )
 MISS_LIMIT = 3          # dupa cate rulari la rand in care nu l-am vazut (listare taiata) socotim un produs disparut
+TOTAL_SLACK_MIN = 2     # cu cate produse poate ramane citirea sub totalul declarat de site fara sa fie socotita incompleta
+TOTAL_SLACK_DIV = 200   # ... sau cu 1 / 200 din total (0,5%, rotunjit in jos), daca e mai mult; vezi scrape_search
+                        # (toleranta e doar pentru citirile fara niciun card repetat: cu repetari, orice lipsa conteaza)
 OFFER_STALE_DAYS = 7    # fara verificari (emag_offer_checks false), doua treceri: cat mai e crezuta o oferta eMAG secundara
 SPEC_RETRY_DAYS = 7     # dupa cate zile reincercam o pagina care n-a avut tabel de specificatii
 SPEC_EMPTY = "_empty"   # cheie rezervata in data/specs/<id>.json: {pnk: ziua ultimei incercari fara rezultat}
@@ -222,14 +228,94 @@ def clean(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def scrape_search(search: dict, delay: float, stop_if=None, on_page=None) -> tuple[list[dict], bool]:
-    """Citeste listarea pagina cu pagina. Intoarce (produse, complet).
+# totalul declarat de o pagina de listare: "992 de produse", "716 produse" ("de" doar dupa 00 si 20..99)
+TOTAL_TEXT = re.compile(r"\s*([0-9]{1,3}([. \u00a0\u202f])[0-9]{3}(?:\2[0-9]{3})*|[0-9]+)\s+(?:de\s+)?produse\s*", re.I)
+TOTAL_SIDE = re.compile(r'<div\b[^<>]*\sclass="[^"]*(?<![\w-])sidebar-total-products-info(?![\w-])[^"]*"[^<>]*>([^<]*)<(/div>)?')
+TOTAL_HEAD = re.compile(r'<h1\b[^<>]*\sclass="[^"]*(?<![\w-])title-phrasing(?![\w-])[^"]*"[^<>]*>[^<]*</h1>\s*'
+                        r'<span\b[^<>]*\sclass="[^"]*(?<![\w-])title-phrasing-sm(?![\w-])[^"]*"[^<>]*>([^<]*)</span>')
+RAW_TOKEN = re.compile(r"<!--|-->|<(/?)(script|template|textarea)\b", re.I)
+
+
+def shown_markup(page: str) -> str:
+    """Pagina fara ce nu e continut afisat: comentariile HTML si interiorul blocurilor <script>, <template> si
+    <textarea> (acolo un marcaj scris ca atare e text, nu un element al paginii). Un bloc neinchis tine pana la
+    sfarsitul paginii. In locul fiecarei bucati scoase ramane un spatiu."""
+    out, last, close, depth = [], 0, None, 0
+    for m in RAW_TOKEN.finditer(page):
+        tok = m.group(0).lower()
+        if close is None:
+            if tok == "<!--" or (m.group(2) and not m.group(1)):
+                out.append(page[last:m.start()])
+                close, depth = "-->" if tok == "<!--" else "</" + tok[1:], 1
+        elif tok == close:
+            depth -= 1
+            if not depth:
+                close = None
+                last = m.end() if tok == "-->" else page.find(">", m.end()) + 1 or len(page)
+        elif tok == "<template" and close == "</template":
+            depth += 1                  # <template> poate contine alt <template>
+    if close is None:
+        out.append(page[last:])
+    return " ".join(out)
+
+
+def listing_total(page: str) -> int | None:
+    """Cate produse declara pagina ca are listarea, sau None cand nu declara ori textul nu poate fi citit sigur.
+
+    Doar din cele doua locuri in care eMAG scrie totalul: caseta de filtre
+    (<div class="... sidebar-total-products-info ...">992 de produse</div>) si, la categorii, langa titlu
+    (<h1 class="title-phrasing ...">...</h1> <span class="title-phrasing title-phrasing-sm">992 de produse</span>).
+    Niciun alt "N produse" din pagina nu conteaza ("Ultimele 3 produse", "(89 produse)" la categorii, descrierile
+    de cookie-uri), nici un marcaj asemanator scris intr-un comentariu, <script>, <template> sau <textarea>
+    (shown_markup) ori cu numele clasei in alt atribut decat class.
+    Textul trebuie sa fie exact "N produse" / "N de produse", cu N de cel mult 7 cifre, fara zerouri in fata
+    (se accepta si miile despartite, "1.191" / "1 191").
+    None si cand caseta are alt text sau cand cele doua locuri (ori doua casete) spun numere diferite.
+    """
+    def number(text: str) -> int | None:
+        t = TOTAL_TEXT.fullmatch(html.unescape(text))
+        digits = re.sub(r"[^0-9]", "", t.group(1)) if t else ""
+        return int(digits) if 0 < len(digits) <= 7 and (digits == "0" or digits[0] != "0") else None
+
+    page = shown_markup(page)
+    found = set()
+    for m in TOTAL_SIDE.finditer(page):
+        n = number(m.group(1)) if m.group(2) else None
+        if n is None:
+            return None                 # caseta totalului exista, dar nu spune "N produse": format schimbat
+        found.add(n)
+    for m in TOTAL_HEAD.finditer(page):
+        n = number(m.group(1))
+        if n is not None:               # la cautari (/search/) acelasi loc spune "89 de rezultate pentru:"
+            found.add(n)
+    return found.pop() if len(found) == 1 else None
+
+
+def scrape_search(search: dict, delay: float, stop_if=None, on_page=None) -> tuple[list[dict], bool, str | None]:
+    """Citeste listarea pagina cu pagina. Intoarce (produse, complet, scurt).
 
     complet = True doar cand am ajuns la ultima pagina reala (pagina nu mai anunta una urmatoare);
     False cand ne-am oprit la max_pages, la o pagina repetata sau la cererea lui stop_if(produse, pagina).
+
+    eMAG repeta uneori produse intre paginile aceleiasi listari, iar altele lipsesc atunci din citire, desi
+    listarea se termina normal. De aceea produsele diferite citite se compara cu totalul declarat de pagini
+    (listing_total). Paginile pot declara numere diferite (listarea se schimba in timp ce e citita): conteaza cel
+    mai mic, adica citirea e pusa la indoiala doar cand toate paginile spun ca listarea e mai mare decat ce am
+    citit, iar o listare care a scazut intre timp nu e luata drept citire scurta. Cand lipsesc mai mult de
+    max(TOTAL_SLACK_MIN, total // TOTAL_SLACK_DIV) produse (toleranta pentru carduri fara pret si pentru schimbari
+    in timpul citirii), citirea nu e completa: complet = False, iar scurt = textul constatarii, pentru avertismentul
+    apelantului. Toleranta e doar pentru citirile fara niciun card repetat: cand au fost carduri repetate (mai multe
+    carduri citite decat produse diferite), produsele care lipsesc sunt cel mai probabil cele carora repetarile
+    le-au luat locul, deci orice lipsa fata de total face citirea incompleta (masurat: 1193 de carduri, 1188
+    produse diferite, 1191 declarate). Pretul: intr-o astfel de zi un produs chiar disparut mai ramane listat, cel
+    mult pana la MISS_LIMIT rulari la rand. Altfel scurt = None; la fel cand nicio pagina nu declara un total sau
+    cand citirea era oricum incompleta. Nu se face nicio cerere in plus si nimic nu se reciteste.
     """
     items: dict[str, dict] = {}
     complete = False
+    total = None        # cel mai mic total declarat de paginile citite
+    cards = 0           # carduri citite, cu tot cu cele repetate
+    across = 0          # din ele, carduri ale unor produse vazute deja pe o pagina anterioara
     for n in range(1, int(search.get("max_pages", 5)) + 1):
         url = page_url(search["url"], n)
         page = fetch(url)
@@ -245,7 +331,12 @@ def scrape_search(search: dict, delay: float, stop_if=None, on_page=None) -> tup
             if looks_blocked(page):
                 raise Blocked(f"pagina {n} fara produse, arata a verificare anti-robot: {url}")
             raise RuntimeError(f"pagina {n} a venit fara produse: {url}")
+        said = listing_total(page)
+        if said is not None:
+            total = said if total is None else min(total, said)
         new = [p for p in found if p["pnk"] not in items]
+        cards += len(found)
+        across += len(found) - len(new)
         for p in new:
             items[p["pnk"]] = p
         print(f"  pagina {n}: {len(found)} produse ({len(new)} noi)")
@@ -255,7 +346,16 @@ def scrape_search(search: dict, delay: float, stop_if=None, on_page=None) -> tup
         if not new or (stop_if and stop_if(list(items.values()), n)):
             break
         time.sleep(delay)
-    return list(items.values()), complete
+    short = None
+    if total is not None:
+        print(f"  declarate de site: {total} | citite: {len(items)} diferite")
+        repeated = cards - len(items)       # cu tot cu un produs aratat de doua ori pe aceeasi pagina
+        slack = 0 if repeated else max(TOTAL_SLACK_MIN, total // TOTAL_SLACK_DIV)
+        if complete and total - len(items) > slack:
+            complete = False
+            short = f"site-ul declara {total} produse, am citit {len(items)} diferite" \
+                + (f" ({repeated} carduri repetate" + (" intre pagini)" if repeated == across else ")") if repeated else "")
+    return list(items.values()), complete, short
 
 
 def filter_marker(page: str) -> bool | None:
@@ -301,8 +401,9 @@ def filter_marker(page: str) -> bool | None:
     return None if canon or said else False
 
 
-def scrape_emag(s: dict, eurl: str, cap: int, delay: float) -> tuple[list[dict], bool, bool]:
-    """Citeste listarea filtrata "Livrat de eMAG". Intoarce (produse, complet, filtru respectat).
+def scrape_emag(s: dict, eurl: str, cap: int, delay: float) -> tuple[list[dict], bool, bool, str | None]:
+    """Citeste listarea filtrata "Livrat de eMAG". Intoarce (produse, complet, filtru respectat, scurt);
+    scurt = constatarea lui scrape_search cand citirea a ajuns la capat cu mai putine produse decat declara site-ul.
 
     Fiecare pagina e intrebata daca filtrul e aplicat (filter_marker). O pagina care spune ca nu e aplicat
     opreste citirea si da verdictul "nerespectat". Cand prima pagina spune ca e aplicat, citim pana la capat.
@@ -325,10 +426,10 @@ def scrape_emag(s: dict, eurl: str, cap: int, delay: float) -> tuple[list[dict],
         head["n"] = len(its)
         return share(its) < 0.5
 
-    eitems, ecomplete = scrape_search({**s, "url": eurl, "max_pages": cap}, delay, stop_if=stop, on_page=check)
+    eitems, ecomplete, short = scrape_search({**s, "url": eurl, "max_pages": cap}, delay, stop_if=stop, on_page=check)
     if head.get("mark") is not None:
-        return eitems, ecomplete and head["mark"], head["mark"]
-    return eitems, ecomplete, share(eitems[:head.get("n", len(eitems))]) >= 0.5
+        return eitems, ecomplete and head["mark"], head["mark"], short
+    return eitems, ecomplete, share(eitems[:head.get("n", len(eitems))]) >= 0.5, short
 
 
 # ----------------------------------------------------------------- specificatii
@@ -992,8 +1093,9 @@ def update_emag(doc: dict, emag_set: set[str], emag_prices: dict[str, float], ch
 
     emag_set = produse livrate de eMAG (unele sunt vandute de altii si doar livrate de eMAG);
     checked = produse a caror pagina a fost citita azi; fara pret gasit => nu au oferta eMAG (p["emag_no"]);
-    known = listarea eMAG a fost citita pana la capat. Cand nu e (taiata de max_pages_emag, filtru ignorat),
-    lipsa unui produs din emag_set nu dovedeste nimic si lasam ce stiam despre el (daca mai e listat).
+    known = listarea eMAG a fost citita pana la capat. Cand nu e (taiata de max_pages_emag, filtru ignorat, citita
+    cu mai putine produse decat declara site-ul), lipsa unui produs din emag_set nu dovedeste nimic si lasam ce
+    stiam despre el (daca mai e listat).
     """
     for pnk, p in doc.get("products", {}).items():
         if pnk in emag_prices:
@@ -1018,7 +1120,8 @@ def update_history(doc: dict, items: list[dict], today: str, complete: bool = Tr
     """Intoarce (noi, pret schimbat, nevazute dar pastrate, disparute acum).
 
     complete = listarea principala a fost citita pana la capat: ce nu apare in ea a disparut.
-    Altfel (taiata de max_pages) un produs nevazut ramane listat si i se numara rularile ratate in p["miss"];
+    Altfel (taiata de max_pages, sau citita cu mai putine produse decat declara site-ul: vezi scrape_search)
+    un produs nevazut ramane listat si i se numara rularile ratate in p["miss"];
     devine disparut abia la MISS_LIMIT rulari la rand. Doua rulari in aceeasi zi se numara o singura data.
     """
     products = doc.setdefault("products", {})
@@ -1086,7 +1189,7 @@ def read_emag_only(s: dict, prods: dict, cfg: dict, delay: float) -> tuple[list[
     if not eurl:
         raise RuntimeError("adresa cautarii nu poate fi filtrata la produsele livrate de eMAG (emag_only)")
     cap = int(s.get("max_pages_emag", cfg.get("max_pages_emag", 20)))
-    items, complete, filtered = scrape_emag(s, eurl, cap, delay)
+    items, complete, filtered, short = scrape_emag(s, eurl, cap, delay)
     if not items:
         raise RuntimeError("niciun produs gasit in listarea eMAG")
     if not any(it["seller"] for it in items):
@@ -1106,7 +1209,12 @@ def read_emag_only(s: dict, prods: dict, cfg: dict, delay: float) -> tuple[list[
         # dupa oprirea verificarilor si altfel ar face dintr-o listare completa una "incompleta" trei rulari la rand
         was_emag = sum(1 for p in prods.values() if p.get("listed") and p.get("emag_listed")
                        and (p.get("seller") or "eMAG") == "eMAG")
-    if not complete:
+    if short:
+        # capatul listarii a fost atins (nu plafonul de pagini), dar cu mai putine produse decat declara site-ul:
+        # scrape_search a socotit deja citirea incompleta, deci nimic nu e scos azi din listare pe baza ei
+        print(f"  ATENTIE: {short}: tratez listarea ca incompleta; "
+              f"produsele nevazute raman listate pana la {MISS_LIMIT} rulari la rand", file=sys.stderr)
+    elif not complete:
         print(f"  ATENTIE: listarea eMAG nu s-a terminat in {cap} pagini (max_pages_emag): citita partial; "
               f"produsele nevazute raman listate pana la {MISS_LIMIT} rulari la rand", file=sys.stderr)
     elif was_emag >= 40 and (len(items) if sold is None else sold) < was_emag / 2:
@@ -1175,12 +1283,16 @@ def read_search(s: dict, doc: dict, cfg: dict, delay: float, offer_budget: int, 
             nameless = sum(1 for it in items if not it["seller"])
             items = [it for it in items if it["seller"] == "eMAG"]     # restul: ca si cum n-ar fi fost in listare
     else:
-        items, complete = scrape_search(s, delay)
+        items, complete, short = scrape_search(s, delay)
     if not items:
         raise RuntimeError("niciun produs gasit")
     was_listed = sum(1 for p in prods.values() if p.get("listed"))
     if emag_only:
         pass                    # avertismentele au fost date in read_emag_only
+    elif short:
+        # capat atins cu mai putine produse decat declara site-ul (vezi scrape_search): nu e plafonul max_pages
+        print(f"  ATENTIE: {short}: tratez listarea ca incompleta; "
+              f"produsele nevazute raman listate pana la {MISS_LIMIT} rulari la rand", file=sys.stderr)
     elif not complete:
         print(f"  listarea are mai mult de {int(s.get('max_pages', 5))} pagini (max_pages): citita partial")
     elif was_listed >= 40 and len(items) < was_listed / 2:
@@ -1199,7 +1311,7 @@ def read_search(s: dict, doc: dict, cfg: dict, delay: float, offer_budget: int, 
     if eurl:
         time.sleep(delay)
         cap = int(s.get("max_pages_emag", cfg.get("max_pages_emag", 20)))
-        eitems, ecomplete, filtered = scrape_emag(s, eurl, cap, delay)
+        eitems, ecomplete, filtered, eshort = scrape_emag(s, eurl, cap, delay)
         if not eitems:
             print("  listarea eMAG a venit goala; las ofertele eMAG cum erau", file=sys.stderr)
         elif not any(it["seller"] for it in eitems):
@@ -1208,7 +1320,15 @@ def read_search(s: dict, doc: dict, cfg: dict, delay: float, offer_budget: int, 
             print("  filtrul eMAG pare ignorat de site; sar peste preturile eMAG", file=sys.stderr)
         else:
             emag_known = ecomplete
-            if not ecomplete:
+            # eshort: listarea eMAG a ajuns la capat cu mai putine produse decat declara site-ul, deci ecomplete e
+            # False si azi nu e de incredere (ca atunci cand e taiata de max_pages_emag). Ca si acolo, mai jos se
+            # verifica pe pagina lor produsele care aveau oferta eMAG si acum apar doar la alt vanzator: cateva pagini
+            # de produs in plus fata de o zi cu listarea crezuta completa, in limita max_emag_offer_fetches_per_search
+            # si cu pauza obisnuita. Fara ele, o oferta eMAG incheiata ar ramane "curenta" cat timp listarea e scurta.
+            if eshort:
+                print(f"  ATENTIE: listarea eMAG: {eshort}: o tratez ca incompleta; "
+                      "ofertele eMAG nevazute raman cum erau", file=sys.stderr)
+            elif not ecomplete:
                 print(f"  ATENTIE: listarea eMAG nu s-a terminat in {cap} pagini (max_pages_emag); "
                       "ofertele eMAG nevazute raman cum erau", file=sys.stderr)
             known = {it["pnk"] for it in items}
