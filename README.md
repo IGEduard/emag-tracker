@@ -1,7 +1,7 @@
 # eMAG Tracker
 
-Ține minte prețurile de pe eMAG pentru căutările tale (orice link de listare cu filtre) și îți arată
-istoricul lor. Are și un configurator de PC care verifică dacă piesele alese merg împreună.
+Ține minte prețurile produselor vândute de eMAG, pentru căutările tale (orice link de listare cu filtre), și
+îți arată istoricul lor. Are și un configurator de PC care verifică dacă piesele alese merg împreună.
 
 ## Ce face
 
@@ -14,15 +14,14 @@ istoricul lor. Are și un configurator de PC care verifică dacă piesele alese 
   socket cooler, format placă de bază ↔ carcasă, puterea sursei. Build-ul se poate trimite ca link.
 - **Prețuri** – toate produsele urmărite, pe categorii, cu aceleași filtre: preț curent, ultima schimbare,
   minim și maxim istoric, grafic de evoluție (click pe rând).
-- **Vândut de** – fiecare produs arată cine vinde oferta afișată, iar filtrul „Vândut de” (eMAG primul)
-  e disponibil în toate listele.
-- **Preț eMAG** – pe lângă cea mai ieftină ofertă, se ține separat și prețul ofertei eMAG (cu istoricul
-  ei). Comutatorul „doar oferte eMAG” folosește peste tot prețul eMAG și ascunde produsele fără ofertă eMAG.
+- **Doar eMAG** – listele, exemplele și recomandările arată doar produse pe care le vinde eMAG, la prețul
+  eMAG (vezi „Ce produse urmărește”). Filtrul „Vândut de” și bifa „doar oferte eMAG” nu mai apar; revin
+  singure dacă datele sunt citite din nou cu `"emag_only": false`.
 - **Exemple** – build-uri generate automat doar din produse vândute de eMAG, la prețurile curente (AMD + AMD și Intel + nVidia la 5.000,
   10.000 și 15.000 lei), care se pot pune în build cu un click. Bugetele, scorurile și mărcile acceptate
   sunt în tabelele din secțiunea „build-uri exemplu” din `app.js`.
 - **Recomandări** – modele recomandate în ghiduri publice (Tom's Hardware, PC Gamer, Hardware Busters etc.),
-  pe categorii, cu cea mai ieftină ofertă și oferta eMAG din datele citite. Lista e în `recommendations.json`
+  pe categorii, cu cel mai mic preț eMAG din datele citite. Lista e în `recommendations.json`
   (model, expresii de căutat în nume, motiv, surse) și se editează de mână.
 - **Favorite** – apeși ★ pe orice produs și îl găsești în pagina Favorite; „doar favorite" merge și ca filtru.
   Favoritele, build-ul și filtrele se țin minte în browserul în care le-ai setat.
@@ -32,13 +31,27 @@ Verificările sunt deduse din titlul și specificațiile de pe eMAG, deci sunt o
 
 ## Ce produse urmărește
 
-[config.json](config.json) are câte o intrare pentru fiecare categorie: toate plăcile video în stoc și
-primele 4–6 pagini (cele mai populare) din celelalte: procesoare, plăci de bază, memorii, SSD-uri,
-hard disk-uri, surse, carcase, coolere, ventilatoare, monitoare, mouse-uri, tastaturi. Poți mări
-`max_pages` sau adăuga orice alt link de listare de pe emag.ro:
+Doar produsele pe care le vinde eMAG (`"emag_only": true` în [config.json](config.json)): cumpărăturile se
+fac pe firmă și doar de la eMAG, deci ofertele altor vânzători nu ajută. `config.json` are câte o intrare
+pentru fiecare categorie (plăci video, procesoare, plăci de bază, memorii, SSD-uri, hard disk-uri, surse,
+carcase, coolere, ventilatoare, monitoare, mouse-uri, tastaturi). Din fiecare se citește doar listarea
+filtrată „Livrat de eMAG”, până la capătul ei (`max_pages_emag` e doar o limită de siguranță). Câteva produse
+din ea sunt vândute de alt vânzător și doar livrate de eMAG: la ele prețul eMAG se ia de pe pagina produsului,
+iar cele fără ofertă eMAG nu apar în liste.
+
+- **Dispărut** înseamnă acum „nu mai e în stoc la eMAG”: produsul iese din liste în ziua în care nu mai apare
+  în listarea eMAG. În build și la favorite rămâne, marcat „nu mai e în stoc la eMAG din … – preț vechi”;
+  în Prețuri îl vezi cu bifa „și cele dispărute din listă”.
+- Un produs care a avut preț eMAG se păstrează, cu istoricul lui, 120 de zile după ce a dispărut
+  (`prune_days_emag`); dacă revine în stoc, istoricul continuă.
+- Produsele altor vânzători (fără preț eMAG vreodată) se păstrează 14 zile (`prune_days`), marcate „nu e vândut
+  de eMAG – nu mai e urmărit”, apoi sunt șterse din date. O piesă ștearsă care era în build e scoasă din
+  build, iar pagina Build spune asta o dată.
+
+Poți adăuga orice alt link de listare de pe emag.ro; filtrul eMAG e adăugat automat la citire:
 
 ```json
-{ "id": "casti", "name": "Căști", "url": "https://www.emag.ro/<categorie>/stoc/c", "max_pages": 5 }
+{ "id": "casti", "name": "Căști", "url": "https://www.emag.ro/<categorie>/stoc/c" }
 ```
 
 `category` (`cpu`, `motherboard`, `ram`, `gpu`, `storage`, `psu`, `case`, `cooler`, `fan`, `monitor`,
@@ -73,7 +86,8 @@ un PC obișnuit. [scripts/update.ps1](scripts/update.ps1) citește prețurile, s
 powershell -ExecutionPolicy Bypass -File scripts\update.ps1
 ```
 
-Pus în Task Scheduler o dată sau de două ori pe zi, istoricul se construiește singur.
+Pe acest PC îl pornește zilnic o sarcină din Task Scheduler (vezi „Actualizare prețuri”), deci istoricul
+se construiește singur.
 Workflow-ul din [.github/workflows/update.yml](.github/workflows/update.yml) a rămas doar cu pornire manuală.
 
 Scraperul face o cerere la ~2 secunde și se oprește dacă eMAG răspunde cu blocare; nu încearcă să o ocolească.
@@ -84,8 +98,8 @@ Altex refuză citirea automată (HTTP 403), așa că nu îi citim prețurile. L�
 
 ## Actualizare prețuri
 
-Dublu-click pe `actualizeaza.cmd` (rulează `scripts/update.ps1`): citește prețurile de pe eMAG și urcă istoricul pe GitHub.
+Dublu-click pe `actualizeaza.cmd` (rulează `scripts/update.ps1`): citește prețurile de pe eMAG și urcă istoricul pe GitHub. La sfârșit fereastra spune în cuvinte ce s-a întâmplat (REUSIT, PARTIAL, BLOCAT DE eMAG, NEPORNIT, EROARE GIT, EROARE) și codul întors.
 
-Actualizare zilnică: sarcina Windows „eMAG Tracker - actualizare zilnica” pornește `scripts/daily.ps1` la 15 minute după logare sau deblocare; scriptul rulează cel mult o dată pe zi și scrie în `logs/update.log`.
+Actualizare zilnică: sarcina Windows „eMAG Tracker - actualizare zilnica” pornește `scripts/daily.ps1` la 15 minute după logare sau deblocare. O actualizare reușită (sau parțială) pe zi e de ajuns. Dacă o încercare eșuează sau e întreruptă, scriptul reîncearcă la următoarea pornire (cel mult 3 încercări pe zi); dacă prețurile au fost citite, dar nu au ajuns pe GitHub, următoarele încercări doar le urcă, fără să mai citească eMAG. După o blocare de la eMAG nu mai încearcă în ziua aceea. Fiecare încercare e scrisă în `logs\update.log` (se păstrează ultimele rulări), iar starea zilei în `logs\last-run.txt`.
 
 Build-ul ține minte prețul din ziua în care ai ales fiecare piesă și arată diferența față de acum, plus minimul și maximul istoric. Exemplele preferă modelele din `recommendations.json` când sunt vândute de eMAG și încap în buget. `recommendations.json` se editează manual.

@@ -4,6 +4,10 @@ Citeste cautarile din config.json, descarca paginile de listare, tine istoricul
 preturilor in data/<id>.json si extrage atributele de compatibilitate
 (socket, DDR, format, putere...) din titlu + specificatiile produsului.
 
+Cu "emag_only": true in config.json se citeste doar listarea filtrata "Livrat de eMAG", pana la capatul ei:
+un produs care nu mai apare in ea nu mai e in stoc la eMAG. Produsele disparute se sterg din fisier abia dupa
+prune_days zile (prune_days_emag daca au avut vreodata pret eMAG).
+
 Foloseste doar biblioteca standard. Rulare:  python tracker/scrape.py
 Cod de iesire: 0 = toate cautarile citite si salvate; 1 = cel putin una a esuat (restul sunt salvate);
 2 = eMAG a blocat cererile (nu mai incercam azi).
@@ -247,6 +251,26 @@ def scrape_search(search: dict, delay: float, stop_if=None) -> tuple[list[dict],
             break
         time.sleep(delay)
     return list(items.values()), complete
+
+
+def scrape_emag(s: dict, eurl: str, cap: int, delay: float) -> tuple[list[dict], bool, bool]:
+    """Citeste listarea filtrata "Livrat de eMAG". Intoarce (produse, complet, filtru respectat).
+
+    Filtru respectat = cel putin jumatate din carduri sunt vandute de eMAG. Dupa 6 pagini se vede daca e asa;
+    daca nu, nu mai citim restul degeaba. Verdictul se da doar pe aceste prime pagini: mai departe in listare
+    pot fi multe produse vandute de altii si doar livrate de eMAG, iar ele nu arata ca filtrul ar fi ignorat.
+    """
+    share = lambda its: sum(1 for it in its if it["seller"] == "eMAG") / max(1, len(its))
+    head = {}               # cate produse erau adunate la sfarsitul paginii 6
+
+    def stop(its: list[dict], n: int) -> bool:
+        if n != 6:
+            return False
+        head["n"] = len(its)
+        return share(its) < 0.5
+
+    eitems, ecomplete = scrape_search({**s, "url": eurl, "max_pages": cap}, delay, stop_if=stop)
+    return eitems, ecomplete, share(eitems[:head.get("n", len(eitems))]) >= 0.5
 
 
 # ----------------------------------------------------------------- specificatii
@@ -977,16 +1001,76 @@ def update_history(doc: dict, items: list[dict], today: str, complete: bool = Tr
 
 # --------------------------------------------------------------------------- main
 
-def read_search(s: dict, doc: dict, cfg: dict, delay: float, offer_budget: int, pending_specs: dict, now: datetime) -> None:
+def read_emag_only(s: dict, prods: dict, cfg: dict, delay: float) -> tuple[list[dict], bool]:
+    """Modul emag_only: listarea filtrata "Livrat de eMAG" ESTE listarea; cea generala nu se citeste deloc.
+    Intoarce (produse, complet). Nu ia niciodata o listare generala drept listarea eMAG: fara adresa filtrata
+    sau fara dovada ca filtrul e respectat, cautarea esueaza (RuntimeError) si documentul ei ramane cum era."""
+    eurl = emag_url(s["url"])
+    if not eurl:
+        raise RuntimeError("adresa cautarii nu poate fi filtrata la produsele livrate de eMAG (emag_only)")
+    cap = int(s.get("max_pages_emag", cfg.get("max_pages_emag", 20)))
+    items, complete, filtered = scrape_emag(s, eurl, cap, delay)
+    if not items:
+        raise RuntimeError("niciun produs gasit in listarea eMAG")
+    if not any(it["seller"] for it in items):
+        raise RuntimeError("vanzatorii lipsesc din listare (structura paginii s-a schimbat?): nu pot verifica filtrul eMAG")
+    if not filtered:
+        raise RuntimeError("filtrul eMAG pare ignorat de site")
+    # comparam cu produsele care aveau oferta eMAG, nu cu toate cele listate: la prima rulare dupa trecerea
+    # la emag_only cele listate vin si din vechea listare generala
+    was_emag = sum(1 for p in prods.values() if p.get("listed") and p.get("emag_listed"))
+    if not complete:
+        print(f"  ATENTIE: listarea eMAG nu s-a terminat in {cap} pagini (max_pages_emag): citita partial; "
+              f"produsele nevazute raman listate pana la {MISS_LIMIT} rulari la rand", file=sys.stderr)
+    elif was_emag >= 40 and len(items) < was_emag / 2:
+        # "capat" atins suspect de devreme (paginare schimbata?): nu scoatem jumatate din produse pe baza lui
+        print(f"  ATENTIE: listarea eMAG s-a terminat dupa doar {len(items)} produse (cu oferta eMAG erau {was_emag}); "
+              "o tratez ca incompleta", file=sys.stderr)
+        complete = False
+    return items, complete
+
+
+def prune(doc: dict, was_gone: set[str], cfg: dict, now: datetime) -> list[str]:
+    """Sterge din document produsele disparute de mult: last_seen mai vechi de prune_days zile daca n-au avut
+    niciodata pret eMAG (fara seria "emag"), de prune_days_emag zile daca au avut. Intoarce codurile sterse.
+
+    was_gone = produsele care erau deja disparute inainte de rularea aceasta: un produs nu se sterge niciodata
+    in rularea in care dispare, oricat de veche i-ar fi ultima vedere (ex. dupa o pauza lunga a citirilor).
+    """
+    days, days_emag = int(cfg.get("prune_days", 14)), int(cfg.get("prune_days_emag", 120))
+    products = doc.get("products", {})
+    out = []
+    for pnk in sorted(was_gone):
+        p = products.get(pnk)
+        if p is None or p.get("listed"):
+            continue
+        try:
+            seen = datetime.strptime(str(p.get("last_seen")), "%Y-%m-%d").date()
+        except ValueError:
+            continue            # fara o data citibila nu stim cat de vechi e: ramane
+        if (now.date() - seen).days > (days_emag if p.get("emag") else days):
+            del products[pnk]
+            out.append(pnk)
+    return out
+
+
+def read_search(s: dict, doc: dict, cfg: dict, delay: float, offer_budget: int, pending_specs: dict, now: datetime) -> list[str]:
     """Citeste listarea unei cautari si aduce documentul la zi. Orice exceptie = documentul nu trebuie pastrat
-    (apelantul lucreaza pe o copie)."""
+    (apelantul lucreaza pe o copie). Intoarce codurile produselor sterse din document (doar in modul emag_only)."""
     today = now.strftime("%Y-%m-%d")
-    items, complete = scrape_search(s, delay)
+    emag_only = bool(cfg.get("emag_only"))
+    prods = doc.get("products", {})
+    was_gone = {pnk for pnk, p in prods.items() if not p.get("listed")}
+    if emag_only:
+        items, complete = read_emag_only(s, prods, cfg, delay)
+    else:
+        items, complete = scrape_search(s, delay)
     if not items:
         raise RuntimeError("niciun produs gasit")
-    prods = doc.get("products", {})
     was_listed = sum(1 for p in prods.values() if p.get("listed"))
-    if not complete:
+    if emag_only:
+        pass                    # avertismentele au fost date in read_emag_only
+    elif not complete:
         print(f"  listarea are mai mult de {int(s.get('max_pages', 5))} pagini (max_pages): citita partial")
     elif was_listed >= 40 and len(items) < was_listed / 2:
         # "capat" atins suspect de devreme (paginare schimbata?): nu scoatem jumatate din produse pe baza lui
@@ -995,29 +1079,21 @@ def read_search(s: dict, doc: dict, cfg: dict, delay: float, offer_budget: int, 
         complete = False
 
     # a doua trecere: produsele care au si oferta eMAG (plafon propriu: max_pages_emag)
-    emag_set, emag_prices, emag_known, eurl = set(), {}, False, emag_url(s["url"])
+    # (in modul emag_only nu exista: listarea citita mai sus e chiar cea eMAG)
+    emag_set, emag_prices, emag_known, eurl = set(), {}, False, None if emag_only else emag_url(s["url"])
     have_sellers = any(it["seller"] for it in items)
+    if emag_only:
+        emag_known = complete
+        emag_set = {it["pnk"] for it in items}
     if eurl:
         time.sleep(delay)
         cap = int(s.get("max_pages_emag", cfg.get("max_pages_emag", 20)))
-        share = lambda its: sum(1 for it in its if it["seller"] == "eMAG") / max(1, len(its))
-        # dupa 6 pagini se vede daca filtrul e respectat; daca nu, nu mai citim restul degeaba.
-        # Verdictul se da doar pe aceste prime pagini: mai departe in listare pot fi multe produse vandute
-        # de altii si doar livrate de eMAG, iar ele nu arata ca filtrul ar fi ignorat
-        head = {}               # cate produse erau adunate la sfarsitul paginii 6
-
-        def stop(its: list[dict], n: int) -> bool:
-            if n != 6:
-                return False
-            head["n"] = len(its)
-            return share(its) < 0.5
-
-        eitems, ecomplete = scrape_search({**s, "url": eurl, "max_pages": cap}, delay, stop_if=stop)
+        eitems, ecomplete, filtered = scrape_emag(s, eurl, cap, delay)
         if not eitems:
             print("  listarea eMAG a venit goala; las ofertele eMAG cum erau", file=sys.stderr)
         elif not any(it["seller"] for it in eitems):
             have_sellers = False
-        elif share(eitems[:head.get("n", len(eitems))]) < 0.5:
+        elif not filtered:
             print("  filtrul eMAG pare ignorat de site; sar peste preturile eMAG", file=sys.stderr)
         else:
             emag_known = ecomplete
@@ -1080,8 +1156,13 @@ def read_search(s: dict, doc: dict, cfg: dict, delay: float, offer_budget: int, 
         update_emag(doc, emag_set, emag_prices, checked, today, emag_known)
     doc["updated"] = now.strftime("%Y-%m-%d %H:%M")
     doc["complete"] = complete
+    # stergerea vine ultima: doar dupa ce toata cautarea a fost citita cu succes
+    pruned = prune(doc, was_gone, cfg, now) if emag_only else []
+    offers = sum(1 for p in doc["products"].values() if p.get("listed") and p.get("emag_listed"))
     print(f"  total {len(items)} | noi {added} | pret schimbat {changed} | nevazute, pastrate {kept} | disparute {gone}"
+          + (f" | sterse {len(pruned)} | cu oferta eMAG {offers}" if emag_only else "")
           + ("" if complete else " | listare partiala"))
+    return pruned
 
 
 def main() -> int:
@@ -1100,6 +1181,7 @@ def main() -> int:
     delay = float(cfg.get("delay_seconds", 2))
     spec_budget = args.specs if args.specs is not None else int(cfg.get("max_spec_fetches_per_search", 40))
     offer_budget = int(cfg.get("max_emag_offer_fetches_per_search", 60))
+    emag_only = bool(cfg.get("emag_only"))      # doar produsele pe care le vinde eMAG (vezi read_emag_only)
     DATA.mkdir(exist_ok=True)
     clean_tmp(DATA)
     try:
@@ -1110,6 +1192,7 @@ def main() -> int:
     old_entries = {e.get("id"): e for e in old_index.get("searches", []) if isinstance(e, dict)}
 
     index = []
+    counts: dict[str, tuple[int, int]] = {}     # per cautare: (produse listate, din ele cu oferta eMAG)
     failed = 0
     blocked = False
     stamps = []                 # "updated" al cautarilor citite cu succes in aceasta rulare
@@ -1129,12 +1212,13 @@ def main() -> int:
         now = ro_now()          # ziua se ia pe fiecare cautare: o rulare care trece de miezul noptii nu stampileaza gresit
         today = now.strftime("%Y-%m-%d")
         pending_specs: dict[str, dict] = {}
+        pruned: list[str] = []  # produse sterse din document in aceasta rulare (emag_only)
         broken = False          # cautarea a esuat in aceasta rulare: fisierul ei ramane exact cum era
         if run and not args.no_listing and not blocked:
             print(f"[{s['id']}] {s['name']}")
             work = copy.deepcopy(doc)       # documentul se inlocuieste doar daca toata cautarea a reusit
             try:
-                read_search(s, work, cfg, delay, offer_budget, pending_specs, now)
+                pruned = read_search(s, work, cfg, delay, offer_budget, pending_specs, now)
                 doc = work
                 stamps.append(doc["updated"])
             except Blocked as e:
@@ -1166,9 +1250,14 @@ def main() -> int:
                     cache[pnk] = specs
                     if not specs:
                         tried[pnk] = today
+            for pnk in pruned:                              # produsul a fost sters: nu-i mai tinem nici specificatiile
+                cache.pop(pnk, None)
+                tried.pop(pnk, None)
             if run and not blocked:
                 retry = (now - timedelta(days=SPEC_RETRY_DAYS)).strftime("%Y-%m-%d")
-                listed = [(pnk, p) for pnk, p in doc.get("products", {}).items() if p.get("listed") and p.get("url")]
+                # emag_only: specificatii doar pentru produsele care au oferta eMAG acum
+                listed = [(pnk, p) for pnk, p in doc.get("products", {}).items() if p.get("listed") and p.get("url")
+                          and (p.get("emag_listed") or not emag_only)]
                 todo = [x for x in listed if x[0] not in cache] \
                     + [x for x in listed if cache.get(x[0]) == {} and tried.get(x[0], "") < retry]
                 done = 0
@@ -1211,8 +1300,10 @@ def main() -> int:
                 "category": s.get("category"),
                 "url": s["url"],
                 "updated": doc.get("updated"),
-                "count": sum(1 for p in doc["products"].values() if p.get("listed")),
+                "count": 0,     # pus mai jos, cand se stie in ce fel sunt datele (vezi index_emag)
             }
+            shown = [p for p in doc["products"].values() if p.get("listed")]
+            counts[s["id"]] = (len(shown), sum(1 for p in shown if p.get("emag_listed")))
             if "complete" in doc:
                 entry["complete"] = doc["complete"]
             index.append(entry)
@@ -1221,9 +1312,17 @@ def main() -> int:
     # (--no-listing, totul blocat sau fara retea)
     generated = max(stamps) if stamps else old_index.get("generated") \
         or max((i.get("updated") or "" for i in index), default="")
+    # la fel si felul datelor: "emag_only" si ce numara "count" se schimba doar cand rularea a citit macar o listare;
+    # altfel index.json ramane in felul ultimei citiri (fara index vechi citibil: felul din config)
+    index_emag = emag_only if stamps or not old_index else old_index.get("emag_only") is True
+    for entry in index:
+        if entry.get("id") in counts:
+            # cate produse arata aplicatia: in modul emag_only doar cele listate care au oferta eMAG
+            entry["count"] = counts[entry["id"]][index_emag]
     if index:
         write_atomic(DATA / "index.json",
-                     json.dumps({"generated": generated, "searches": index}, ensure_ascii=False, indent=1) + "\n")
+                     json.dumps({"generated": generated, **({"emag_only": True} if index_emag else {}), "searches": index},
+                                ensure_ascii=False, indent=1) + "\n")
     if blocked:
         print("eMAG a blocat cererile de pe aceasta adresa. "
               + (f"{len(stamps)} cautari au fost salvate inainte de blocare; restul au ramas neschimbate."

@@ -76,8 +76,15 @@ const FACETS = {
 // vânzătorul e pe produs (se poate schimba de la o citire la alta), restul filtrelor vin din atribute
 // Preferință globală: „doar eMAG” = folosește peste tot prețul ofertei eMAG și ascunde produsele fără ea.
 const pref = store.get('emag-pref', { emagOnly: false });
+// Date „doar eMAG”: de când data/index.json are "emag_only": true, tracker-ul citește doar listarea produselor vândute de eMAG.
+// Atunci pagina arată peste tot prețul eMAG, fără bifa „doar oferte eMAG” și fără comparații cu alți vânzători.
+// Preferința salvată de utilizator nu se schimbă: e folosită din nou dacă datele revin la felul vechi.
+let emagData = false;          // pus de loadAll
+const emagOnly = () => emagData || !!pref.emagOnly;   // „doar eMAG” e în vigoare: din date sau din preferință
 const hasEmag = p => !!(p.emag_listed && p.emag?.length);
-const useEmag = p => pref.emagOnly && hasEmag(p);
+const hadEmag = p => !!p.emag?.length;                // a avut vreodată preț eMAG
+// în datele „doar eMAG”, un produs ieșit din listare (nu mai e în stoc la eMAG) rămâne cu ultimul lui preț eMAG
+const useEmag = p => emagOnly() && (hasEmag(p) || (emagData && !p.listed && hadEmag(p)));
 const priceHist = p => (useEmag(p) ? p.emag : p.history);     // istoricul de preț afișat
 const sellerOf = p => (useEmag(p) ? 'eMAG' : p.seller);
 const emagPrice = p => (hasEmag(p) ? p.emag[p.emag.length - 1][1] : null);
@@ -87,7 +94,7 @@ const emagStale = p => !!(p.emag_seen && p.last_seen && p.emag_seen < p.last_see
 const emagNote = p => (hasEmag(p) && emagStale(p) ? ` (preț eMAG verificat la ${dshort(p.emag_seen)})` : '');
 const SELLER = F('seller', 'Vândut de', v => v, false);
 for (const k of Object.keys(FACETS)) FACETS[k].unshift(SELLER);
-const facetsFor = cat => FACETS[cat] || [SELLER];
+const facetsFor = cat => (FACETS[cat] || [SELLER]).filter(f => !(emagData && f === SELLER));   // în datele „doar eMAG” vânzătorul e mereu eMAG
 // Altex nu permite citirea automată, deci doar un link de căutare pe care îl deschide utilizatorul
 const altexQuery = name => String(name || '').split(',')[0].replace(/[()\[\]"]/g, ' ').trim().split(/\s+/).slice(0, 9).join(' ');
 const altexLink = name => `<a class="shop-link" href="https://altex.ro/cauta/?q=${encodeURIComponent(altexQuery(name))}" target="_blank" rel="noopener noreferrer" title="Deschide căutarea pe altex.ro pentru acest model">Caută pe Altex ↗</a>`;
@@ -100,7 +107,7 @@ function sellerTag(p) {
     const diff = emagPrice(p) - cur(p);
     const cmp = diff >= 0.005 ? ` (+${esc(leiDiff(diff))})` : diff <= -0.005 ? `, mai ieftin cu ${esc(leiDiff(-diff))}` : '';
     out += `<span class="seller emag${diff <= -0.005 || seen ? ' wrap' : ''}">la eMAG: ${esc(lei(emagPrice(p)))}${cmp}${seen}</span>`;
-  } else if (pref.emagOnly && who !== 'eMAG') {
+  } else if (emagOnly() && who !== 'eMAG') {
     out += '<span class="seller noemag">fără ofertă eMAG</span>';
   }
   return out;
@@ -131,11 +138,19 @@ function stale(p) {
   const day = srcDay.get(p);
   return day && p.last_seen && p.last_seen < day ? { old: true, since: p.last_seen } : null;
 }
+/** Date „doar eMAG”: ce se spune despre un produs care nu mai e în listarea eMAG. Dacă a avut preț eMAG, nu mai e în stoc
+    la eMAG (ziua e cea în care prețul eMAG a fost citit ultima dată); dacă nu, era doar al altor vânzători și nu mai e urmărit. */
+function goneText(p) {
+  const day = d => (d ? dshort(d) : '?');
+  return hadEmag(p) ? `nu mai e în stoc la eMAG din ${day(p.emag_seen || p.last_seen)} – preț vechi`
+    : `nu e vândut de eMAG – nu mai e urmărit (preț din ${day(p.last_seen)})`;
+}
 /** Eticheta pentru un preț vechi; long = varianta cu explicație (pagina Build). */
 function staleBadge(p, long) {
   const s = stale(p);
   if (!s) return '';
   const when = s.since ? dshort(s.since) : '?';
+  if (s.gone && emagData) return `<span class="badge ${long ? 'stale' : 'off'}">${esc(goneText(p))}</span>`;
   if (s.gone) return long ? `<span class="badge stale">dispărut din listă din ${when} – preț vechi</span>` : `<span class="badge off">dispărut din ${s.since ? dfmt(s.since) : '?'}</span>`;
   return long ? `<span class="badge stale">preț din ${when} – nu a apărut în paginile citite la ultima actualizare</span>`
     : `<span class="badge stale" title="La ultima actualizare produsul nu a apărut în paginile citite, deci prețul e cel din ${when}.">preț din ${when}</span>`;
@@ -149,9 +164,10 @@ for (const k of Object.keys(build)) {         // formatul vechi era categorie ->
 const inBuild = (cat, pnk) => (build[cat] || []).some(e => e.pnk === pnk);
 // Fiecare piesă din build ține minte prețul din ziua în care a fost aleasă:
 // at = { l: prețul ofertei pe care eMAG.ro o afișează prima, e: prețul ofertei eMAG }, on = ziua.
+// e urmează aceeași regulă ca prețul afișat: în datele „doar eMAG”, și ultimul preț eMAG al unui produs ieșit din stoc.
 const pickPrice = (cat, pnk) => {
   const p = G[cat]?.items[pnk];
-  return p ? { at: { l: p.history.at(-1)[1], e: hasEmag(p) ? emagPrice(p) : null }, on: today() } : {};
+  return p ? { at: { l: p.history.at(-1)[1], e: useEmag(p) ? p.emag.at(-1)[1] : emagPrice(p) }, on: today() } : {};
 };
 function addToBuild(cat, pnk) {
   const list = build[cat] ||= [];
@@ -204,7 +220,13 @@ const open = new Set();
 let current = null;           // pagina de listă afișată acum
 let filtersOpen = false;      // pe ecrane înguste filtrele stau ascunse până apeși „Filtre”
 
-const saveFavs = () => { store.set('emag-fav', [...favs]); $('#fav-count').textContent = favs.size ? `(${favs.size})` : ''; };
+// Un favorit al cărui produs a fost șters din date rămâne salvat (reapare dacă produsul revine la eMAG), dar nu se listează;
+// în datele „doar eMAG” (singurele din care tracker-ul șterge produse) nici nu se numără.
+const saveFavs = () => {
+  store.set('emag-fav', [...favs]);
+  const n = emagData ? [...favs].filter(pnk => groups.some(g => Object.hasOwn(g.items, pnk))).length : favs.size;
+  $('#fav-count').textContent = n ? `(${n})` : '';
+};
 const saveBuild = () => store.set('emag-build', build);
 
 /** Citește un JSON; la o eroare de rețea mai încearcă de două ori (conexiuni slabe pe telefon, server local ocupat). */
@@ -225,6 +247,9 @@ async function loadAll() {
   try { index = await getJson('data/index.json'); }
   catch (e) { throw new Error(e.status ? 'Nu există încă date. Rulează: python tracker/scrape.py' : 'Nu am putut încărca datele. Verifică internetul și reîncarcă pagina.'); }
   $('#generated').textContent = 'Ultima citire: ' + index.generated;
+  emagData = index.emag_only === true;
+  const src = $('#src-note');
+  if (emagData && src) src.textContent = 'Prețuri citite de pe emag.ro – doar produse vândute de eMAG.';
   let docs;
   try { docs = await Promise.all(index.searches.map(s => getJson(`data/${s.id}.json`))); }
   catch { throw new Error('Nu am putut încărca toate datele. Verifică internetul și reîncarcă pagina.'); }
@@ -453,8 +478,24 @@ function power(x, { fans = [], drives = [] } = {}) {
 
 /* ------------------------------------------------------------- pagina Build */
 
+const lostParts = {};         // categorie -> câte piese salvate în build au fost scoase la această deschidere a paginii, fiindcă nu mai există în date
+
 function renderBuild() {
   current = null;
+  // Piese salvate în build pe care tracker-ul le-a șters între timp din date: nu au nume și nici preț, deci nu intră în total.
+  // Se spune o dată (cât stă pagina deschisă), câte și din ce categorie, apoi sunt scoase din build-ul salvat.
+  let dropped = false;
+  for (const [k] of CATS) {
+    const keep = (build[k] || []).filter(e => G[k]?.items[e.pnk]);
+    if (keep.length === (build[k] || []).length) continue;
+    lostParts[k] = (lostParts[k] || 0) + build[k].length - keep.length;
+    build[k] = keep;
+    dropped = true;
+  }
+  const nLost = Object.values(lostParts).reduce((a, b) => a + b, 0);
+  const lostNote = !nLost ? '' : `<p class="stale-note">${nLost === 1 ? 'O piesă din build nu mai e urmărită și a fost scoasă' : `${nLost} piese din build nu mai sunt urmărite și au fost scoase`}: ` +
+    esc(CATS.filter(([k]) => lostParts[k]).map(([k, one]) => one + (lostParts[k] > 1 ? ` (${lostParts[k]})` : '')).join(', ')) +
+    '. Produsele pe care eMAG nu le mai are sunt șterse din date după un timp.</p>';
   const x = picked();
   let total = 0;
   const rows = CATS.map(([k, one]) => {
@@ -488,19 +529,26 @@ function renderBuild() {
   const all = CATS.flatMap(([k]) => lines(k));
   // piesele cu preț vechi: dispărute din listă sau necitite la ultima actualizare
   let nStale = 0;
+  const kinds = { out: 0, untracked: 0, old: 0 };  // date „doar eMAG”: de ce e vechi fiecare preț (pentru nota de sub total)
   for (const [k, one] of CATS) for (const e of lines(k)) {
     const s = stale(e.p);
     if (!s) continue;
     nStale++;
+    kinds[!s.gone ? 'old' : hadEmag(e.p) ? 'out' : 'untracked']++;
     const when = s.since ? dshort(s.since) : '?';
-    issues.push({ level: 'warn', text: s.gone
+    issues.push({ level: 'warn', text: s.gone && emagData ? `${one}: ${goneText(e.p)}.` : s.gone
       ? `${one}: produsul a dispărut din lista eMAG din ${when} – prețul afișat e ultimul cunoscut, nu unul de azi.`
       : `${one}: preț din ${when} – la ultima actualizare produsul nu a apărut în paginile citite.` });
   }
+  const some = n => (n === 1 ? 'un produs' : `${n} produse`);
+  const staleWhy = !emagData ? `(${nStale === 1 ? 'produs dispărut din listă sau necitit' : 'produse dispărute din listă sau necitite'} la ultima actualizare).`
+    : [kinds.out && `${some(kinds.out)} nu mai ${kinds.out === 1 ? 'e' : 'sunt'} în stoc la eMAG`,
+      kinds.untracked && `${some(kinds.untracked)} nu ${kinds.untracked === 1 ? 'e vândut' : 'sunt vândute'} de eMAG și nu mai ${kinds.untracked === 1 ? 'e urmărit' : 'sunt urmărite'}`,
+      kinds.old && `${some(kinds.old)} nu ${kinds.old === 1 ? 'a' : 'au'} apărut în paginile citite la ultima actualizare`].filter(Boolean).join(', ') + '.';
   const fresh = all.filter(e => !stale(e.p));      // la cele cu preț vechi mesajele despre vânzător ar fi greșite
   const noEmag = fresh.filter(e => !hasEmag(e.p)).length;
-  if (pref.emagOnly && noEmag) issues.push({ level: 'warn', text: `${noEmag} ${noEmag === 1 ? 'piesă nu are' : 'piese nu au'} ofertă eMAG – la ${noEmag === 1 ? 'ea' : 'ele'} e afișat prețul altui vânzător.` });
-  else if (!pref.emagOnly && fresh.length) {
+  if (emagOnly() && noEmag) issues.push({ level: 'warn', text: `${noEmag} ${noEmag === 1 ? 'piesă nu are' : 'piese nu au'} ofertă eMAG – la ${noEmag === 1 ? 'ea' : 'ele'} e afișat prețul altui vânzător.` });
+  else if (!emagOnly() && fresh.length) {
     const others = fresh.filter(e => e.p.seller && e.p.seller !== 'eMAG');
     const other = others.length, cheaper = others.filter(e => hasEmag(e.p) && emagPrice(e.p) < cur(e.p) - 0.005).length;
     if (other) issues.push({ level: 'info', text: `${other} ${other === 1 ? 'piesă e vândută' : 'piese sunt vândute'} de alt vânzător decât eMAG: prețul afișat e al ofertei pe care eMAG.ro o arată prima, nu neapărat cel mai mic.` +
@@ -509,15 +557,15 @@ function renderBuild() {
   const order = { error: 0, warn: 1, info: 2, ok: 3 };
   issues.sort((a, b) => order[a.level] - order[b.level]);
 
-  $('#view').innerHTML = `<div class="build-grid"><div>
+  $('#view').innerHTML = `<div class="build-grid"><div>${lostNote}
       <div class="table-wrap"><table class="build"><thead><tr><th>Componentă</th><th>Alegere</th><th class="num">Preț</th><th class="num">Minim / maxim</th><th>Evoluție</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table></div>
       <div class="toolbar"><button data-act="share">Copiază link build</button><button data-act="clear">Golește build-ul</button>
-        <label class="check"><input id="b-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label></div>
+        ${emagData ? '' : `<label class="check"><input id="b-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label>`}</div>
     </div><aside>
       <div class="card total-card"><div class="total-label">Total build (${CATS.filter(([k]) => !CAT[k].optional && lines(k).length).length}/${CATS.filter(([k]) => !CAT[k].optional).length} piese de bază)</div>
         <div class="total">${esc(lei(total))}</div>
-        ${nStale ? `<div class="stale-note">${nStale === 1 ? 'Un preț din total e vechi' : `${nStale} prețuri din total sunt vechi`} (${nStale === 1 ? 'produs dispărut din listă sau necitit' : 'produse dispărute din listă sau necitite'} la ultima actualizare).</div>` : ''}
+        ${nStale ? `<div class="stale-note">${nStale === 1 ? 'Un preț din total e vechi' : `${nStale} prețuri din total sunt vechi`}${emagData ? ':' : ''} ${staleWhy}</div>` : ''}
         ${(() => {
           const was = all.reduce((sum, e) => { const w = e.at && (useEmag(e.p) ? e.at.e : e.at.l); return w == null ? sum : sum + w * e.q; }, 0);
           const now = all.reduce((sum, e) => ((e.at && (useEmag(e.p) ? e.at.e : e.at.l)) == null ? sum : sum + stats(e.p).cur * e.q), 0);
@@ -535,6 +583,7 @@ function renderBuild() {
         issues.map(i => `<li class="${i.level}">${esc(i.text)}</li>`).join('') ||
         '<li class="info">Alege cel puțin două componente ca să verific compatibilitatea.</li>'}</ul></div>
     </aside></div>`;
+  if (dropped) saveBuild();   // abia după ce nota de mai sus e pe ecran
 }
 
 // Linkul de build: „cpu:PNK*20261223,storage:PNK*2*20261223~PNK”. După PNK pot urma numărul de bucăți (dacă e peste 1)
@@ -596,7 +645,7 @@ const FACET_SHOWN = 8;   // câte valori arată un filtru înainte de „arată 
     pentru numărătorile din filtre și pentru cele de pe categorii, ca cifrele să se potrivească cu ce se vede. */
 function canShow(p, mode, st) {
   if (!p.listed) return mode === 'fav' || (mode === 'prices' && !!st?.gone);   // cele dispărute nu mai au ofertă eMAG, deci bifa lor le arată oricum
-  return !(pref.emagOnly && mode !== 'fav' && !hasEmag(p));
+  return !(emagOnly() && mode !== 'fav' && !hasEmag(p));
 }
 
 /** mode: 'pick' (alegi pentru build) | 'prices' | 'fav' */
@@ -645,7 +694,7 @@ function renderList({ id, mode, title, items, cat, facets, head }) {
         <label class="field">Caută în nume<input id="f-q" type="search" value="${esc(st.q)}" placeholder="ex: 5070 Ti, alb"></label>
         <div class="field">Preț (lei)<div class="range"><input id="f-pmin" type="number" min="0" step="50" placeholder="min" value="${esc(st.pmin)}">
           <span>–</span><input id="f-pmax" type="number" min="0" step="50" placeholder="max" value="${esc(st.pmax)}"></div></div>
-        <label class="check"><input id="f-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label>
+        ${emagData ? '' : `<label class="check"><input id="f-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label>`}
         ${mode === 'pick' ? `<label class="check"><input id="f-compat" type="checkbox" ${st.compat ? 'checked' : ''}> doar compatibile cu build-ul</label>` : ''}
         ${mode !== 'fav' ? `<label class="check"><input id="f-fav" type="checkbox" ${st.fav ? 'checked' : ''}> doar favorite ★</label>` : ''}
         ${mode === 'prices' ? `<label class="check"><input id="f-gone" type="checkbox" ${st.gone ? 'checked' : ''}> și cele dispărute din listă</label>` : ''}
@@ -762,7 +811,7 @@ function renderFavs() {
   for (const g of groups) for (const [pnk, p] of Object.entries(g.items)) {
     if (favs.has(pnk)) items.push({ pnk, p, gcat: g.cat, glabel: g.label });
   }
-  renderList({ id: 'fav', mode: 'fav', cat: null, items, facets: [SELLER], title: 'Favorite' });
+  renderList({ id: 'fav', mode: 'fav', cat: null, items, facets: facetsFor(null), title: 'Favorite' });
 }
 
 /* ------------------------------------------------------------ build-uri exemplu */
@@ -986,7 +1035,8 @@ async function renderExamples() {
 
 /* --------------------------------------------------------------- recomandări */
 // Lista vine din recommendations.json (modele recomandate în ghiduri publice, cu surse). Aici doar se caută
-// fiecare model printre produsele urmărite și se arată cea mai ieftină ofertă și cea mai ieftină ofertă eMAG.
+// fiecare model printre produsele urmărite și se arată cea mai ieftină ofertă și cea mai ieftină ofertă eMAG
+// (în datele „doar eMAG”: doar produsele cu ofertă eMAG, la prețul eMAG).
 
 let recs = null;
 async function loadRecs() {
@@ -1003,7 +1053,7 @@ function recOffers(cat, pick) {
   let res, not;
   try { res = pick.match.map(m => new RegExp(m, 'i')); not = pick.not ? new RegExp(pick.not, 'i') : null; } catch { return []; }
   return Object.entries(G[cat]?.items || {})
-    .filter(([, p]) => p.listed && !junk(p.name) && p.attrs?.kind !== 'Accesoriu' && res.every(r => r.test(p.name)) && !(not && not.test(p.name)))
+    .filter(([, p]) => p.listed && (!emagData || hasEmag(p)) && !junk(p.name) && p.attrs?.kind !== 'Accesoriu' && res.every(r => r.test(p.name)) && !(not && not.test(p.name)))
     .map(([pnk, p]) => ({ pnk, p }));
 }
 function recOfferRow(cat, o, price, tag) {
@@ -1026,12 +1076,12 @@ async function renderRecs() {
       // cel mai mic preț al fiecărui produs și al cui e: oferta pe care eMAG.ro o afișează prima sau oferta eMAG, dacă e mai ieftină
       const best = o => {
         const shown = o.p.history.at(-1)[1], e = emagPrice(o.p);
-        return e != null && e <= shown ? { o, price: e, who: 'eMAG' } : { o, price: shown, who: o.p.seller };
+        return e != null && (emagData || e <= shown) ? { o, price: e, who: 'eMAG' } : { o, price: shown, who: o.p.seller };   // date „doar eMAG”: mereu prețul eMAG
       };
       const cheapest = offers.map(best).sort((a, b) => a.price - b.price)[0];
       const emag = offers.filter(o => hasEmag(o.p)).sort((a, b) => emagPrice(a.p) - emagPrice(b.p))[0];
       const emagTag = o => `<span class="seller emag${emagNote(o.p) ? ' wrap' : ''}">vândut de eMAG${esc(emagNote(o.p))}</span>`;
-      let rows = '<div class="muted">Nu apare acum în produsele citite de pe eMAG.</div>';
+      let rows = `<div class="muted">${emagData ? 'Nu e acum în stoc la eMAG.' : 'Nu apare acum în produsele citite de pe eMAG.'}</div>`;
       if (cheapest) {
         // primul rând: cea mai ieftină ofertă, cu vânzătorul prețului arătat; al doilea, doar dacă aceea nu e a eMAG: cea mai ieftină ofertă eMAG
         rows = cheapest.who === 'eMAG' ? recOfferRow(k, cheapest.o, cheapest.price, emagTag(cheapest.o))
@@ -1086,8 +1136,9 @@ function route() {
 
 function readFilters() {
   const st = current.st;
-  if ($('#f-emag').checked !== pref.emagOnly) {      // schimbă sursa de preț: redesenează tot, cu filtrele recalculate
-    pref.emagOnly = $('#f-emag').checked;
+  const fe = emagData ? null : $('#f-emag');         // în datele „doar eMAG” bifa nu există și preferința salvată nu se atinge
+  if (fe && fe.checked !== pref.emagOnly) {          // schimbă sursa de preț: redesenează tot, cu filtrele recalculate
+    pref.emagOnly = fe.checked;
     store.set('emag-pref', pref);
     return route();
   }
@@ -1128,14 +1179,17 @@ function onClick(e) {
     const ex = examples[Number(btn.dataset.i)];
     const mine = CATS.some(([k]) => !CAT[k].optional && lines(k).length);
     // se spune dinainte tot ce se schimbă: piesele de bază (cu toată stocarea) sunt înlocuite și se bifează „doar oferte eMAG”
+    // (în datele „doar eMAG” bifa nu există: prețurile sunt oricum cele eMAG și preferința salvată rămâne cum era)
     const what = [];
     if (mine) what.push('• Piesele de bază din build-ul tău sunt înlocuite cu cele din exemplu' + (lines('storage').length ? ', inclusiv toată stocarea: SSD-urile / HDD-urile alese acum sunt scoase și rămâne doar SSD-ul din exemplu' : '') + '. Piesele opționale (ventilatoare, monitor, mouse, tastatură) rămân.');
-    if (!pref.emagOnly) what.push('• Se bifează „doar oferte eMAG”, fiindcă exemplele sunt calculate la prețuri eMAG: toate paginile vor arăta doar produsele cu ofertă eMAG, la prețul eMAG. O poți debifa oricând din pagina Build.');
+    if (!emagOnly()) what.push('• Se bifează „doar oferte eMAG”, fiindcă exemplele sunt calculate la prețuri eMAG: toate paginile vor arăta doar produsele cu ofertă eMAG, la prețul eMAG. O poți debifa oricând din pagina Build.');
     if (ex && (!what.length || confirm('Pun acest exemplu în build?\n\n' + what.join('\n\n')))) {
       Object.assign(build, JSON.parse(JSON.stringify(ex.build)));
       stampBuild();
-      pref.emagOnly = true;                      // exemplele sunt la prețuri eMAG; build-ul le arată la fel
-      store.set('emag-pref', pref);
+      if (!emagData) {
+        pref.emagOnly = true;                    // exemplele sunt la prețuri eMAG; build-ul le arată la fel
+        store.set('emag-pref', pref);
+      }
       saveBuild(); go('#/build');
     }
   }

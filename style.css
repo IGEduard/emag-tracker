@@ -109,6 +109,7 @@ input[type=checkbox] { width: 16px; height: 16px; padding: 0; margin: 0; flex: n
 .badge.off { background: var(--chip); color: var(--muted); }
 .badge.stale { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }   /* preț vechi: produs dispărut sau necitit la ultima actualizare */
 .stale-note { color: var(--warn); font-size: var(--fs-sm); }
+p.stale-note { margin: 0 0 var(--s3); }   /* nota de deasupra tabelului de build: piese scoase fiindcă nu mai sunt urmărite */
 .pill { padding: 6px var(--s3); border-radius: var(--radius-pill); border: 1px solid var(--line); background: var(--panel);
   color: var(--text); text-decoration: none; font-weight: 600; }
 .pill.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
