@@ -82,21 +82,24 @@
       "name": "Monitoare",
       "category": "monitor",
       "url": "https://www.emag.ro/monitoare-lcd-led/stoc/c",
-      "max_pages": 6
+      "max_pages": 6,
+      "emag_offer_checks": false
     },
     {
       "id": "mouse",
       "name": "Mouse-uri",
       "category": "mouse",
       "url": "https://www.emag.ro/mouse/stoc/c",
-      "max_pages": 6
+      "max_pages": 6,
+      "emag_offer_checks": false
     },
     {
       "id": "tastaturi",
       "name": "Tastaturi",
       "category": "keyboard",
       "url": "https://www.emag.ro/tastaturi/stoc/c",
-      "max_pages": 6
+      "max_pages": 6,
+      "emag_offer_checks": false
     }
   ]
 }

@@ -12,6 +12,16 @@
   alegi una cu „Adaugă" și te întorci la listă. Implicit vezi doar piesele compatibile cu ce ai ales deja.
   Pagina arată totalul, consumul estimat și verificările: socket procesor ↔ placă de bază, DDR4/DDR5,
   socket cooler, format placă de bază ↔ carcasă, puterea sursei. Build-ul se poate trimite ca link.
+  **Orice produs eMAG, din link:** lângă „Alege…” fiecare categorie are și „din link eMAG”. Lipești linkul
+  produsului (de exemplu o tastatură care nu e urmărită), scrii prețul și, dacă vrei, schimbi numele propus din link.
+  Pagina nu poate citi emag.ro (un browser nu lasă o pagină să citească alt site, iar eMAG refuză citirile
+  automate), deci prețul e cel scris de tine. Piesa apare cu eticheta „adăugat din link – preț neactualizat
+  (din ziua …)”: **preț neactualizat** înseamnă că prețul rămâne cel introdus de mână până îl schimbi tu
+  („schimbă prețul”, care pune ziua de azi). Intră în total, dar nu are istoric, minim / maxim sau grafic, nu
+  intră în verificările de compatibilitate și nici în consumul estimat (un procesor din link e socotit de
+  95 W, ca un loc de procesor gol, iar textele despre sursă o spun). La „față de ziua alegerii” e socotită
+  neschimbată. Dacă linkul e al unui produs urmărit care poate fi ales, e adăugat ca piesă obișnuită, cu
+  prețul din date. Piesele din link se păstrează în linkul de build și la export / import.
 - **Prețuri** – toate produsele urmărite, pe categorii, cu aceleași filtre: preț curent, ultima schimbare,
   minim și maxim istoric, grafic de evoluție (click pe rând).
 - **Doar eMAG** – listele, exemplele și recomandările arată doar produse pe care le vinde eMAG, la prețul
@@ -39,9 +49,9 @@ filtrată „Livrat de eMAG”, până la capătul ei (`max_pages_emag` e doar o
 din ea sunt vândute de alt vânzător și doar livrate de eMAG: la ele prețul eMAG se ia de pe pagina produsului,
 iar cele fără ofertă eMAG nu apar în liste.
 
-- **Dispărut** înseamnă acum „nu mai e în stoc la eMAG”: produsul iese din liste în ziua în care nu mai apare
-  în listarea eMAG. În build și la favorite rămâne, marcat „nu mai e în stoc la eMAG din … – preț vechi”;
-  în Prețuri îl vezi cu bifa „și cele care nu mai sunt în stoc la eMAG”.
+- **Dispărut** înseamnă acum „nu mai apare ca vândut de eMAG” (de obicei nu mai e în stoc): produsul iese din
+  liste în ziua în care nu mai apare în listarea eMAG. În build și la favorite rămâne, marcat „nu mai apare ca
+  vândut de eMAG din … – preț vechi”; în Prețuri îl vezi cu bifa „și cele care nu mai apar ca vândute de eMAG”.
 - Un produs care a avut preț eMAG se păstrează, cu istoricul lui, 120 de zile după ce a dispărut
   (`prune_days_emag`); dacă revine în stoc, istoricul continuă.
 - Produsele altor vânzători (fără preț eMAG vreodată) nu apar în liste. Dacă erau deja în build sau la favorite,
@@ -50,6 +60,10 @@ iar cele fără ofertă eMAG nu apar în liste.
 - În listarea „Livrat de eMAG” intră și produse vândute de alți vânzători din depozitul eMAG (multe la mouse-uri
   și tastaturi). Pentru ele se verifică pagina produsului, cel mult 60 pe categorie la o rulare, deci ofertele
   eMAG ascunse sub alt vânzător apar în liste treptat, în câteva zile.
+- La mouse-uri, tastaturi și monitoare verificarea aceasta e oprită (`"emag_offer_checks": false` pe căutare, în
+  `config.json`): nu se deschide nicio pagină de produs, iar în liste apar doar produsele al căror card e vândut
+  chiar de eMAG. Un produs la care eMAG e doar ofertă secundară nu apare; îl poți pune în build cu „din link eMAG”.
+  Ca să repornești verificarea, șterge cheia sau pune `true`.
 
 Poți adăuga orice alt link de listare de pe emag.ro; filtrul eMAG e adăugat automat la citire:
 

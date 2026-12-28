@@ -83,7 +83,7 @@ let emagData = false;          // pus de loadAll
 const emagOnly = () => emagData || !!pref.emagOnly;   // „doar eMAG” e în vigoare: din date sau din preferință
 const hasEmag = p => !!(p.emag_listed && p.emag?.length);
 const hadEmag = p => !!p.emag?.length;                // a avut vreodată preț eMAG
-// în datele „doar eMAG”, un produs ieșit din listare (nu mai e în stoc la eMAG) rămâne cu ultimul lui preț eMAG
+// în datele „doar eMAG”, un produs ieșit din listare (nu mai apare ca vândut de eMAG) rămâne cu ultimul lui preț eMAG
 const useEmag = p => emagOnly() && (hasEmag(p) || (emagData && !p.listed && hadEmag(p)));
 const priceHist = p => (useEmag(p) ? p.emag : p.history);     // istoricul de preț afișat
 const sellerOf = p => (useEmag(p) ? 'eMAG' : p.seller);
@@ -126,6 +126,62 @@ const chips = (p, cat) => (FACETS[cat] || []).filter(f => f.chip).map(f => {
   return v.length ? `<span class="chip${cls}">${esc(v.map(f.fmt).join(' / '))}</span>` : '';
 }).join('');
 
+/* ------------------------------------------------ piese adăugate din link eMAG */
+// O piesă pusă în build dintr-un link eMAG, fără să fie urmărită: { custom: true, id, url, name, price, on, q }.
+// id = codul produsului din link (segmentul de după /pd/), on = ziua în care a fost scris prețul.
+// Pagina nu poate citi emag.ro (un browser nu lasă o pagină să citească alt site, iar eMAG refuză citirile automate),
+// deci prețul e scris de utilizator și nu se actualizează. Pentru aceste piese pagina nu face nicio cerere.
+const PRICE_MAX = 1e6, NAME_MAX = 200;
+const LINK_HINT = 'Pagina nu poate citi prețul de pe eMAG: scrie-l tu. Nu va fi actualizat.';
+
+/** Verifică un link de produs eMAG: doar emag.ro / www.emag.ro, pe https (un link fără schemă sau cu http e trecut pe https).
+    Întoarce { id, slug, url } cu linkul refăcut din bucăți verificate, fără parametri și fără ancoră, sau { err } cu mesajul. */
+function parseEmagLink(raw) {
+  let s = String(raw ?? '').trim();
+  const bad = { err: 'Linkul nu e de pe emag.ro. Lipește linkul unui produs, de forma https://www.emag.ro/…/pd/…/' };
+  if (!s) return { err: 'Lipește linkul produsului de pe eMAG.' };
+  if (s.length > 2000 || /[\s\\]/.test(s)) return bad;
+  if (/^https?:\/\//i.test(s)) s = s.replace(/^https?:\/\//i, 'https://');
+  else if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return bad;            // javascript:, data:, ftp: și orice altă schemă
+  else s = 'https://' + s.replace(/^\/+/, '');
+  let u;
+  try { u = new URL(s); } catch { return bad; }
+  if (u.protocol !== 'https:' || !/^(www\.)?emag\.ro$/.test(u.hostname) || u.username || u.password || u.port) return bad;
+  const seg = u.pathname.split('/').filter(Boolean), i = seg.indexOf('pd');
+  const id = i < 0 ? '' : (seg[i + 1] || '').toUpperCase();
+  if (!/^[A-Z0-9]{4,20}$/.test(id)) return { err: 'Acesta nu e linkul unui produs: linkul unui produs eMAG conține „/pd/” urmat de codul produsului.' };
+  const slug = (i > 0 ? seg[i - 1] : '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 200);
+  return { id, slug, url: `https://www.emag.ro/${slug ? slug + '/' : ''}pd/${id}/` };
+}
+/** „1.234,56”, „1234,56”, „1234.56”, „1 234” (și cu „lei” la sfârșit) -> număr cu două zecimale; null dacă nu e un preț
+    mai mare ca 0 și cel mult PRICE_MAX. Punctul e separator de mii doar în forma „1.234” / „1.234,56”. */
+function parsePrice(raw) {
+  const s = String(raw ?? '').replace(/\s/g, '').replace(/(lei|ron)$/i, '');
+  let n = NaN;
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(s)) n = Number(s.replace(/\./g, '').replace(',', '.'));
+  else if (/^\d+([.,]\d{1,2})?$/.test(s)) n = Number(s.replace(',', '.'));
+  n = Math.round(n * 100) / 100;
+  return n > 0 && n <= PRICE_MAX ? n : null;
+}
+// Din nume ies și caracterele invizibile care schimbă direcția textului sau nu ocupă loc (un nume primit într-un link de build
+// nu trebuie să poată arăta altfel decât e scris); ZWJ / ZWNJ rămân, fiindcă țin laolaltă emoji și litere din alte scrieri.
+const cleanName = s => Array.from(String(s ?? '').replace(/\p{Cs}/gu, '').replace(/[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '')
+  .replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim()).slice(0, NAME_MAX).join('').trim();
+/** Numele pus dinainte în formular: cuvintele din link („tastatura-mecanica-x” -> „Tastatura mecanica x”). */
+const slugName = link => { const s = link.slug.replace(/[-_]+/g, ' ').trim(); return s ? s[0].toUpperCase() + s.slice(1) : 'Produs eMAG ' + link.id; };
+/** Curăță o piesă adăugată din link venită din afară (stocarea browserului, un link de build, un fișier importat): linkul
+    trece din nou prin parseEmagLink, prețul și bucățile devin numere în limite, numele e scurtat. null = date invalide. */
+function cleanCustom(e, cat) {
+  if (!e || typeof e !== 'object') return null;
+  const link = parseEmagLink(typeof e.url === 'string' ? e.url : '');
+  const price = typeof e.price === 'string' ? parsePrice(e.price) : typeof e.price === 'number' ? Math.round(e.price * 100) / 100 : NaN;
+  if (link.err || !(price > 0 && price <= PRICE_MAX)) return null;
+  // numele e luat doar dacă e text (sau un număr): un obiect sau o listă ar apărea ca „[object Object]” / „a,b”
+  const name = typeof e.name === 'string' || (typeof e.name === 'number' && Number.isFinite(e.name)) ? cleanName(e.name) : '';
+  return { custom: true, id: link.id, url: link.url, name: name || slugName(link), price,
+    on: validDay(e.on) ? e.on : today(), q: CAT[cat]?.multi ? Math.max(1, Math.min(20, parseInt(e.q) || 1)) : 1 };
+}
+
 /* --------------------------------------------------------------------- stare */
 
 const groups = [];            // { key, label, cat, items: {pnk: p}, updated, url }
@@ -142,7 +198,7 @@ function stale(p) {
     la eMAG (ziua e cea în care prețul eMAG a fost citit ultima dată); dacă nu, era doar al altor vânzători și nu mai e urmărit. */
 function goneText(p) {
   const day = d => (d ? dshort(d) : '?');
-  return hadEmag(p) ? `nu mai e în stoc la eMAG din ${day(p.emag_seen || p.last_seen)} – preț vechi`
+  return hadEmag(p) ? `nu mai apare ca vândut de eMAG din ${day(p.emag_seen || p.last_seen)} – preț vechi`
     : `nu e vândut de eMAG – nu mai e urmărit (preț din ${day(p.last_seen)})`;
 }
 /** Eticheta pentru un preț vechi; long = varianta cu explicație (pagina Build). */
@@ -156,12 +212,19 @@ function staleBadge(p, long) {
     : `<span class="badge stale" title="La ultima actualizare produsul nu a apărut în paginile citite, deci prețul e cel din ${when}.">preț din ${when}</span>`;
 }
 const favs = new Set(store.get('emag-fav', []));
-const build = store.get('emag-build', {});   // categorie -> [{ pnk, q }]
-for (const k of Object.keys(build)) {         // formatul vechi era categorie -> pnk
-  const v = build[k];
-  build[k] = (Array.isArray(v) ? v : [v]).map(e => (typeof e === 'string' ? { pnk: e, q: 1 } : e)).filter(e => e && e.pnk);
+const build = {};             // categorie -> [{ pnk, q }]; o piesă adăugată din link e { custom: true, id, … } și nu are pnk
+{
+  // Din ce e salvat se iau doar categoriile cunoscute: o cheie ca „constructor” sau „__proto__” (stocare modificată de mână)
+  // ar fi căutată apoi în G și ar opri pagina. La fel, un build salvat care nu e un obiect e ca un build gol.
+  const saved = store.get('emag-build', {});
+  for (const [k, v] of Object.entries(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {})) {
+    if (!Object.hasOwn(CAT, k)) continue;
+    // formatul vechi era categorie -> pnk
+    build[k] = (Array.isArray(v) ? v : [v]).map(e => (typeof e === 'string' ? { pnk: e, q: 1 } : e?.custom ? cleanCustom(e, k) : e)).filter(e => e && (e.custom || e.pnk));
+  }
 }
 const inBuild = (cat, pnk) => (build[cat] || []).some(e => e.pnk === pnk);
+const customs = (k, b = build) => (b[k] || []).filter(e => e.custom);   // piesele adăugate din link dintr-o categorie
 // Fiecare piesă din build ține minte prețul din ziua în care a fost aleasă:
 // at = { l: prețul ofertei pe care eMAG.ro o afișează prima, e: prețul ofertei eMAG }, on = ziua.
 // e urmează aceeași regulă ca prețul afișat: în datele „doar eMAG”, și ultimul preț eMAG al unui produs ieșit din stoc.
@@ -174,6 +237,23 @@ function addToBuild(cat, pnk) {
   const e = list.find(x => x.pnk === pnk);
   if (!CAT[cat].multi) { build[cat] = [e || { pnk, q: 1, ...pickPrice(cat, pnk) }]; return; }
   if (e) e.q++; else list.push({ pnk, q: 1, ...pickPrice(cat, pnk) });
+}
+/** Pune în build o piesă din link (link = rezultatul parseEmagLink), cu prețul scris de mână și ziua de azi. La categoriile
+    cu o singură piesă o înlocuiește pe cea aleasă; la celelalte, același produs pus din nou înseamnă încă o bucată. */
+function addCustom(cat, link, name, price) {
+  const list = build[cat] ||= [];
+  const part = { custom: true, id: link.id, url: link.url, name: cleanName(name) || slugName(link), price, on: today(), q: 1 };
+  const e = list.find(x => x.custom && x.id === link.id);
+  if (!CAT[cat].multi) build[cat] = [part];
+  else if (e) Object.assign(e, part, { q: Math.min(20, e.q + 1) });
+  else list.push(part);
+}
+/** Produsul cu acest cod, dacă e urmărit într-o categorie de build și poate fi ales acum (aceeași regulă ca în listele „Alege…”). */
+function trackedFor(id) {
+  for (const g of groups) {
+    if (g.cat && Object.hasOwn(CAT, g.cat) && Object.hasOwn(g.items, id) && canShow(g.items[id], 'pick')) return { cat: g.cat, p: g.items[id] };
+  }
+  return null;
 }
 /** Piesele alese înainte să existe această evidență (sau venite dintr-un link / import) pornesc de la prețul de azi. */
 function stampBuild() {
@@ -387,11 +467,20 @@ const picked = (b = build) => Object.fromEntries(
 const lines = (k, b = build) => (b[k] || []).map(e => ({ ...e, p: G[k]?.items[e.pnk] })).filter(e => e.p);
 // ventilatoarele și unitățile de stocare dintr-un build: intră în consumul estimat (vezi power)
 const extrasOf = b => ({ fans: lines('fan', b), drives: lines('storage', b) });
+// O piesă adăugată din link nu are atribute, deci nu intră în nicio verificare. Categoriile verificate, cu numele articulat
+// și genul lui (1 = feminin), pentru mesajele despre astfel de piese.
+const THE = { cpu: ['procesorul', 0], cooler: ['cooler-ul', 0], motherboard: ['placa de bază', 1], ram: ['memoria RAM', 1],
+  gpu: ['placa video', 1], case: ['carcasa', 1], psu: ['sursa', 1] };
+const manualIn = (b, keys = Object.keys(THE)) => keys.filter(k => b[k]?.[0]?.custom);
+const manualNames = ks => { const n = ks.map(k => THE[k][0]); return n.length > 1 ? `${n.slice(0, -1).join(', ')} și ${n.at(-1)}` : n[0]; };
+/** „procesorul e adăugat din link” / „placa video e adăugată din link” / „procesorul și placa video sunt adăugate din link” */
+const manualText = ks => `${manualNames(ks)} ${ks.length > 1 ? 'sunt adăugate' : THE[ks[0]][1] ? 'e adăugată' : 'e adăugat'} din link`;
 
 function check(b) {
   const x = picked(b), out = [];
   const A = k => x[k]?.attrs || {};
   const add = (level, slots, text) => out.push({ level, slots, text });
+  const manual = manualIn(b || build);
 
   if (x.cpu && x.motherboard) {
     const a = A('cpu').socket, m = A('motherboard').socket;
@@ -442,17 +531,26 @@ function check(b) {
     else add('ok', ['case', 'cooler'], `Cooler-ul (${h} mm) încape în carcasă (max ${max} mm).`);
   }
   const pw = power(x, extrasOf(b || build));
+  const blind = manual.filter(k => k === 'cpu' || k === 'gpu');
+  // un procesor din link intră în estimare ca un loc de procesor gol, adică socotit de 95 W: textele care se sprijină pe cifră o spun
+  const guess = blind.includes('cpu');
   if (x.psu) {
     const w = A('psu').watts;
     if (!w) add('info', ['psu'], 'Nu am putut determina puterea sursei.');
     else if (!pw.known) { if (x.gpu) add('info', ['psu', 'gpu'], 'Nu pot estima consumul plăcii video – verifică manual sursa.'); }
-    else if (w < pw.load) add('error', ['psu', 'gpu', 'cpu'], `Sursa de ${w} W e sub consumul estimat (~${pw.load} W).`);
-    else if (w < pw.rec) add('warn', ['psu', 'gpu'], `Sursa de ${w} W e sub recomandarea de ${pw.rec} W pentru acest build.`);
+    else if (w < pw.load) add('error', ['psu', 'gpu', 'cpu'], `Sursa de ${w} W e sub consumul estimat (~${pw.load} W${guess ? ', cu procesorul din link presupus de 95 W' : ''}).`);
+    else if (w < pw.rec) add('warn', ['psu', 'gpu'], `Sursa de ${w} W e sub recomandarea de ${pw.rec} W pentru acest build${guess ? ' (cu procesorul din link presupus de 95 W)' : ''}.`);
+    // consumul unui procesor sau al unei plăci video din link nu e cunoscut: estimarea e doar o parte din consum, deci nu se poate spune „acoperă”
+    else if (blind.length) add('info', ['psu', ...blind], `Sursa de ${w} W: consumul estimat (~${pw.load} W) e incomplet, fiindcă ${manualText(blind)}${guess ? ' (presupus 95 W)' : ''} – verifică manual sursa.`);
     else add('ok', ['psu'], `Sursa de ${w} W acoperă recomandarea de ${pw.rec} W.`);
     if (x.case && A('case').has_psu) add('warn', ['psu', 'case'], 'Carcasa pare să vină deja cu sursă inclusă.');
   }
-  if (x.cpu && !x.gpu && A('cpu').igpu === false) add('warn', ['cpu', 'gpu'], 'Procesorul nu are grafică integrată – ai nevoie de o placă video.');
-  if (x.cpu && !x.cooler) add('info', ['cooler'], 'Nu ai ales cooler – verifică dacă procesorul vine cu unul în cutie.');
+  if (x.cpu && !x.gpu && !manual.includes('gpu') && A('cpu').igpu === false) add('warn', ['cpu', 'gpu'], 'Procesorul nu are grafică integrată – ai nevoie de o placă video.');
+  if (x.cpu && !x.cooler && !manual.includes('cooler')) add('info', ['cooler'], 'Nu ai ales cooler – verifică dacă procesorul vine cu unul în cutie.');
+  if (manual.length) {
+    const names = manualNames(manual), how = manual.length > 1 ? 'nu pot fi verificate: sunt adăugate' : THE[manual[0]][1] ? 'nu poate fi verificată: e adăugată' : 'nu poate fi verificat: e adăugat';
+    add('info', manual, `${names[0].toUpperCase()}${names.slice(1)} ${how} din link.`);
+  }
   return out;
 }
 
@@ -480,13 +578,123 @@ function power(x, { fans = [], drives = [] } = {}) {
 
 const lostParts = {};         // categorie -> câte piese salvate în build au fost scoase la această deschidere a paginii, fiindcă nu mai există în date
 
+let linkForm = null;          // formularul „din link eMAG” deschis pe pagina Build: { slot, url, price, name, auto, errUrl, errPrice }
+let priceEdit = null;         // prețul unei piese adăugate din link, în curs de schimbare: { slot, id, value, err }
+let flash = null;             // { slot, text }: un rând de informare arătat o singură dată sub categoria lui
+let linkLost = 0;             // piese adăugate din link, venite într-un link de build cu date invalide și ignorate (se spune o dată)
+
+const linkBtn = k => ` <button class="link" data-act="link-open" data-slot="${k}">din link eMAG</button>`;
+/** Ce se întâmplă dacă linkul din formular e al unui produs urmărit: se adaugă piesa obișnuită, cu prețul din date. */
+const trackedHint = (hit, slot) => `Produsul e urmărit${hit.cat === slot ? '' : ` la ${CAT[hit.cat].one}`}: se adaugă cu prețul din date (${lei(cur(hit.p))}), care se actualizează – nu trebuie să scrii prețul.`;
+
+/** Formularul „din link eMAG”, pe un rând sub categoria lui. Valorile și erorile vin din linkForm, ca să rămână la redesenare. */
+function linkFormRow(k) {
+  const f = linkForm, link = parseEmagLink(f.url), hit = link.err ? null : trackedFor(link.id);
+  const swaps = !CAT[k].multi && (build[k] || []).length > 0;
+  const err = (id, text) => (text ? `<span class="reason" id="${id}">${esc(text)}</span>` : '');
+  const invalid = (id, text) => (text ? ` aria-invalid="true" aria-describedby="${id}"` : '');
+  return `<tr class="linkform"><td></td><td colspan="5"><form id="b-link-form" class="link-form" novalidate>
+      <b class="wide">${CAT[k].one} din link eMAG${swaps ? ' – înlocuiește piesa aleasă acum' : ''}</b>
+      <label class="field wide">Link de produs eMAG<input id="b-link-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://www.emag.ro/…/pd/…/" value="${esc(f.url)}"${invalid('b-link-url-err', f.errUrl)}>${err('b-link-url-err', f.errUrl)}</label>
+      <label class="field">Preț (lei)<input id="b-link-price" type="text" inputmode="decimal" autocomplete="off" placeholder="ex: 349,99" value="${esc(f.price)}"${invalid('b-link-price-err', f.errPrice)}>${err('b-link-price-err', f.errPrice)}</label>
+      <label class="field">Nume<input id="b-link-name" type="text" maxlength="${NAME_MAX}" autocomplete="off" placeholder="se completează din link" value="${esc(f.name)}"></label>
+      <div class="link-form-actions wide"><button class="primary" type="submit">Adaugă</button><button type="button" data-act="link-close">Renunță</button></div>
+      <div class="muted wide" id="b-link-info">${esc(hit ? trackedHint(hit, k) : LINK_HINT)}</div>
+    </form></td></tr>`;
+}
+/** Rândul unei piese adăugate din link: numele duce la linkul salvat, prețul e cel scris de mână, fără istoric și fără grafic. */
+function customRow(k, e, label, has) {
+  const key = `data-slot="${k}" data-id="${esc(e.id)}"`;
+  const qty = CAT[k].multi
+    ? `<span class="qty"><button data-act="qty" data-d="-1" ${key} title="Mai puține">−</button><b>${e.q}</b><button data-act="qty" data-d="1" ${key} title="Mai multe">+</button></span>`
+    : has ? `<a class="btn" href="#/alege/${k}">Schimbă</a>` : '';
+  const edit = priceEdit && priceEdit.slot === k && priceEdit.id === e.id
+    ? `<form id="b-price-form" class="price-form" novalidate><input id="b-price" type="text" inputmode="decimal" autocomplete="off" aria-label="Preț nou (lei)" value="${esc(priceEdit.value ?? e.price.toFixed(2).replace('.', ','))}"${priceEdit.err ? ' aria-invalid="true" aria-describedby="b-price-err"' : ''}>` +
+      `<button class="primary" type="submit">Salvează</button><button type="button" data-act="price-close">Renunță</button>${priceEdit.err ? `<span class="reason" id="b-price-err">${esc(priceEdit.err)}</span>` : ''}</form>`
+    : `<button class="link" data-act="price-edit" ${key}>schimbă prețul</button>`;
+  return `<tr class="slot custom"><td class="cat">${label}</td>
+        <td class="c-sel"><div class="sel"><span class="nothumb" aria-hidden="true">link</span><div><a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener noreferrer">${esc(e.name)}</a><span class="badge stale">adăugat din link – preț neactualizat (din ${esc(dshort(e.on))})</span></div></div></td>
+        <td class="num c-price"><span class="price">${esc(lei(e.price * e.q))}</span>${e.q > 1 ? `<span class="sub">${e.q} × ${esc(lei(e.price))}</span>` : ''}${edit}</td>
+        <td class="num nowrap c-hist"><span class="muted">–</span></td>
+        <td class="c-chart"></td>
+        <td class="num nowrap c-act">${qty} <button data-act="remove" ${key} title="Scoate din build">✕</button>${CAT[k].multi ? '' : linkBtn(k)}</td></tr>`;
+}
+const PRICE_ERR = 'Prețul nu e valid: scrie suma în lei, de exemplu 349,99 sau 1.234,56 (cel mult 1.000.000).';
+
+/** „Adaugă” din formularul de link. Un produs urmărit care poate fi ales acum intră ca piesă obișnuită, în categoria lui,
+    cu prețul din date; orice alt produs intră cu prețul scris de mână, în categoria de pe rândul formularului. */
+function linkSubmit() {
+  const f = linkForm;
+  if (!f || !$('#b-link-url')) return;
+  Object.assign(f, { url: $('#b-link-url').value, price: $('#b-link-price').value, name: $('#b-link-name').value, errUrl: '', errPrice: '' });
+  const link = parseEmagLink(f.url), hit = link.err ? null : trackedFor(link.id), price = parsePrice(f.price);
+  if (link.err) f.errUrl = link.err;
+  if (!hit && price == null) f.errPrice = f.price.trim() ? PRICE_ERR : 'Scrie prețul în lei, de exemplu 349,99.';
+  if (f.errUrl || f.errPrice) { renderBuild(); $(f.errUrl ? '#b-link-url' : '#b-link-price')?.focus(); return; }
+  if (hit) {
+    const was = build[hit.cat] || [], had = inBuild(hit.cat, link.id), multi = CAT[hit.cat].multi;
+    const swapped = !multi && !had && was.length > 0;
+    const full = multi && was.some(e => e.pnk === link.id && e.q >= 20);   // 20 de bucăți e maximul, ca la butoanele − / +
+    if (!full) addToBuild(hit.cat, link.id);
+    flash = { slot: f.slot, text: `Produsul e urmărit${hit.cat === f.slot ? '' : ` la ${CAT[hit.cat].one}`}: ` +
+      (full ? 'era deja în build, la maximul de 20 de bucăți' : had && !multi ? 'era deja în build' : `l-am ${had ? 'mai adăugat o dată' : 'adăugat'}${hit.cat === f.slot ? '' : ` acolo, nu la ${CAT[f.slot].one}`}`) +
+      `, cu prețul din date (${lei(cur(hit.p))}), care se actualizează.${swapped ? ' A înlocuit piesa aleasă înainte.' : ''}` };
+  } else addCustom(f.slot, link, f.name, price);
+  linkForm = null;
+  saveBuild(); renderBuild();
+}
+/** La fiecare schimbare a linkului din formular: numele se completează din link (dacă nu a fost scris altul de mână)
+    și rândul de sub butoane spune dacă produsul e urmărit. */
+function linkTyped() {
+  const f = linkForm, url = $('#b-link-url'), name = $('#b-link-name'), info = $('#b-link-info');
+  if (!f || !url || !name) return;
+  const link = parseEmagLink(url.value), hit = link.err ? null : trackedFor(link.id);
+  if (!link.err && (!name.value.trim() || name.value === f.auto)) name.value = f.auto = slugName(link);
+  if (info) info.textContent = hit ? trackedHint(hit, f.slot) : LINK_HINT;
+}
+/** „Salvează” la schimbarea prețului unei piese adăugate din link: prețul nou e de azi. */
+function priceSubmit() {
+  const pe = priceEdit, input = $('#b-price');
+  const e = pe && (build[pe.slot] || []).find(x => x.custom && x.id === pe.id);
+  if (!e || !input) { priceEdit = null; return renderBuild(); }
+  const price = parsePrice(input.value);
+  if (price == null) { pe.value = input.value; pe.err = PRICE_ERR; renderBuild(); $('#b-price')?.focus(); return; }
+  e.price = price;
+  e.on = today();
+  priceEdit = null;
+  saveBuild(); renderBuild();
+}
+/** Închide formularul de link sau pe cel de preț (Renunță / Escape) și pune focusul înapoi pe butonul care l-a deschis. */
+function closeForm(id) {
+  if (id === 'b-link-form') {
+    const slot = linkForm?.slot;
+    linkForm = null;
+    renderBuild();
+    $(`[data-act="link-open"][data-slot="${slot}"]`)?.focus();
+  } else {
+    const pe = priceEdit;
+    priceEdit = null;
+    renderBuild();
+    if (pe) $(`[data-act="price-edit"][data-slot="${pe.slot}"][data-id="${pe.id}"]`)?.focus();
+  }
+}
+
 function renderBuild() {
   current = null;
+  // formularul de preț ține de o piesă anume: dacă ea nu mai e în build (scoasă, build golit, importat sau înlocuit de un link),
+  // nu rămâne „deschis” ca să reapară singur când aceeași piesă e adăugată din nou
+  if (priceEdit && !(Object.hasOwn(CAT, priceEdit.slot) && customs(priceEdit.slot).some(e => e.id === priceEdit.id))) priceEdit = null;
+  // ce e scris în formularele deschise rămâne la redesenare (de exemplu după un click pe alt rând)
+  if (linkForm && $('#b-link-url')) Object.assign(linkForm, { url: $('#b-link-url').value, price: $('#b-link-price').value, name: $('#b-link-name').value });
+  const note = flash, nBadLinks = linkLost;
+  flash = null;
+  linkLost = 0;
   // Piese salvate în build pe care tracker-ul le-a șters între timp din date: nu au nume și nici preț, deci nu intră în total.
   // Se spune o dată (cât stă pagina deschisă), câte și din ce categorie, apoi sunt scoase din build-ul salvat.
+  // Piesele adăugate din link nu sunt în date și nici nu trebuie să fie: rămân.
   let dropped = false;
   for (const [k] of CATS) {
-    const keep = (build[k] || []).filter(e => G[k]?.items[e.pnk]);
+    const keep = (build[k] || []).filter(e => e.custom || G[k]?.items[e.pnk]);
     if (keep.length === (build[k] || []).length) continue;
     lostParts[k] = (lostParts[k] || 0) + build[k].length - keep.length;
     build[k] = keep;
@@ -496,17 +704,24 @@ function renderBuild() {
   const lostNote = !nLost ? '' : `<p class="stale-note">${nLost === 1 ? 'O piesă din build nu mai e urmărită și a fost scoasă' : `${nLost} piese din build nu mai sunt urmărite și au fost scoase`}: ` +
     esc(CATS.filter(([k]) => lostParts[k]).map(([k, one]) => one + (lostParts[k] > 1 ? ` (${lostParts[k]})` : '')).join(', ')) +
     '. Produsele pe care eMAG nu le mai are sunt șterse din date după un timp.</p>';
+  const badNote = !nBadLinks ? '' : `<p class="stale-note">${nBadLinks === 1 ? 'O piesă adăugată din link avea date invalide în linkul primit și a fost ignorată' : `${nBadLinks} piese adăugate din link aveau date invalide în linkul primit și au fost ignorate`}.</p>`;
   const x = picked();
   let total = 0;
   const rows = CATS.map(([k, one]) => {
-    const c = CAT[k], list = lines(k), has = G[k] && Object.keys(G[k].items).length;
+    const c = CAT[k], has = G[k] && Object.keys(G[k].items).length;
+    // piesele categoriei, în ordinea din build: cele urmărite care încă există în date (ca în lines) și cele adăugate din link
+    const list = (build[k] || []).map(e => (e.custom ? e : { ...e, p: G[k]?.items[e.pnk] })).filter(e => e.custom || e.p);
     const label = `${one}${c.optional ? '<span class="sub">opțional</span>' : ''}`;
+    // sub rândurile categoriei: rândul de informare (o singură dată) și formularul „din link eMAG”, dacă e deschis aici
+    const tail = (note?.slot === k ? `<tr class="linkmsg"><td></td><td colspan="5">${esc(note.text)}</td></tr>` : '') + (linkForm?.slot === k ? linkFormRow(k) : '');
     if (!list.length) {
       return `<tr class="slot-empty"><td class="cat">${label}</td><td colspan="4">` +
         (has ? `<a class="btn${c.optional ? '' : ' primary'}" href="#/alege/${k}">+ Alege ${low(one)}</a>` : '<span class="muted">nicio căutare urmărită pentru categoria asta</span>') +
-        '</td><td></td></tr>';
+        linkBtn(k) + '</td><td></td></tr>' + tail;
     }
-    let html = list.map(({ pnk, q, p }, i) => {
+    let html = list.map((e, i) => {
+      if (e.custom) { total += e.price * e.q; return customRow(k, e, i ? '' : label, has); }
+      const { pnk, q, p } = e;
       const s = stats(p), entry = (build[k] || []).find(e => e.pnk === pnk) || {};
       total += s.cur * q;
       const qty = c.multi
@@ -518,11 +733,13 @@ function renderBuild() {
         <td class="num c-price"><span class="price">${esc(lei(s.cur * q))}</span>${q > 1 ? `<span class="sub">${q} × ${esc(lei(s.cur))}</span>` : ''}${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}${s.prev == null ? '' : `<span class="sub ${s.delta < 0 ? 'down' : 'up'}">${s.delta < 0 ? '▼' : '▲'} ${esc(lei(Math.abs(s.delta)))} (${s.pct.toFixed(1)}%) din ${dfmt(s.since)}</span>`}${sincePick(entry, p, s.cur)}</td>
         <td class="num nowrap c-hist"><span class="sub">minim ${dfmt(s.minDate)}</span>${esc(lei(s.min))}<span class="sub">maxim ${dfmt(s.maxDate)}</span>${esc(lei(s.max))}</td>
         <td class="c-chart">${chart(p, 120, 36, false)}</td>
-        <td class="num nowrap c-act">${qty} <button data-act="remove" data-slot="${k}" data-pnk="${esc(pnk)}" title="Scoate din build">✕</button></td></tr>`;
+        <td class="num nowrap c-act">${qty} <button data-act="remove" data-slot="${k}" data-pnk="${esc(pnk)}" title="Scoate din build">✕</button>${c.multi ? '' : linkBtn(k)}</td></tr>`;
     }).join('');
-    if (c.multi) html += `<tr class="addmore"><td></td><td colspan="5"><a class="btn" href="#/alege/${k}">+ Mai adaugă ${low(one)}</a></td></tr>`;
-    return html;
+    if (c.multi) html += `<tr class="addmore"><td></td><td colspan="5">${has ? `<a class="btn" href="#/alege/${k}">+ Mai adaugă ${low(one)}</a>` : ''}${linkBtn(k)}</td></tr>`;
+    return html + tail;
   }).join('');
+  const nCustom = CATS.reduce((n, [k]) => n + customs(k).length, 0);
+  const blind = manualIn(build, ['cpu', 'gpu']);   // procesor / placă video din link: consumul lor nu e cunoscut
 
   const pw = power(x, extrasOf(build));
   const issues = check(build);
@@ -542,7 +759,7 @@ function renderBuild() {
   }
   const some = n => (n === 1 ? 'un produs' : `${n} produse`);
   const staleWhy = !emagData ? `(${nStale === 1 ? 'produs dispărut din listă sau necitit' : 'produse dispărute din listă sau necitite'} la ultima actualizare).`
-    : [kinds.out && `${some(kinds.out)} nu mai ${kinds.out === 1 ? 'e' : 'sunt'} în stoc la eMAG`,
+    : [kinds.out && `${some(kinds.out)} nu mai ${kinds.out === 1 ? 'apare ca vândut' : 'apar ca vândute'} de eMAG`,
       kinds.untracked && `${some(kinds.untracked)} nu ${kinds.untracked === 1 ? 'e vândut' : 'sunt vândute'} de eMAG și nu mai ${kinds.untracked === 1 ? 'e urmărit' : 'sunt urmărite'}`,
       kinds.old && `${some(kinds.old)} nu ${kinds.old === 1 ? 'a' : 'au'} apărut în paginile citite la ultima actualizare`].filter(Boolean).join(', ') + '.';
   const fresh = all.filter(e => !stale(e.p));      // la cele cu preț vechi mesajele despre vânzător ar fi greșite
@@ -557,28 +774,32 @@ function renderBuild() {
   const order = { error: 0, warn: 1, info: 2, ok: 3 };
   issues.sort((a, b) => order[a.level] - order[b.level]);
 
-  $('#view').innerHTML = `<div class="build-grid"><div>${lostNote}
+  $('#view').innerHTML = `<div class="build-grid"><div>${lostNote}${badNote}
       <div class="table-wrap"><table class="build"><thead><tr><th>Componentă</th><th>Alegere</th><th class="num">Preț</th><th class="num">Minim / maxim</th><th>Evoluție</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table></div>
       <div class="toolbar"><button data-act="share">Copiază link build</button><button data-act="clear">Golește build-ul</button>
         ${emagData ? '' : `<label class="check"><input id="b-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label>`}</div>
     </div><aside>
-      <div class="card total-card"><div class="total-label">Total build (${CATS.filter(([k]) => !CAT[k].optional && lines(k).length).length}/${CATS.filter(([k]) => !CAT[k].optional).length} piese de bază)</div>
+      <div class="card total-card"><div class="total-label">Total build (${CATS.filter(([k]) => !CAT[k].optional && (lines(k).length || customs(k).length)).length}/${CATS.filter(([k]) => !CAT[k].optional).length} piese de bază)</div>
         <div class="total">${esc(lei(total))}</div>
-        ${nStale ? `<div class="stale-note">${nStale === 1 ? 'Un preț din total e vechi' : `${nStale} prețuri din total sunt vechi`}${emagData ? ':' : ''} ${staleWhy}</div>` : ''}
+        ${nStale ? `<div class="stale-note">${nStale === 1 ? 'Un preț din total e vechi' : `${nStale} prețuri din total sunt vechi`}${emagData ? ':' : ''} ${staleWhy}</div>` : ''}${nCustom ? `<div class="stale-note">${nCustom === 1 ? 'O piesă are' : `${nCustom} piese au`} preț introdus de mână, neactualizat.</div>` : ''}
         ${(() => {
           const was = all.reduce((sum, e) => { const w = e.at && (useEmag(e.p) ? e.at.e : e.at.l); return w == null ? sum : sum + w * e.q; }, 0);
           const now = all.reduce((sum, e) => ((e.at && (useEmag(e.p) ? e.at.e : e.at.l)) == null ? sum : sum + stats(e.p).cur * e.q), 0);
           const d = now - was;
-          return was && Math.abs(d) >= 0.005 ? `<div class="${d < 0 ? 'down' : 'up'}">${d < 0 ? '▼' : '▲'} ${esc(lei(Math.abs(d)))} (${(Math.abs(d) / was * 100).toFixed(1)}%) față de ziua alegerii</div>` : '';
+          // piesele adăugate din link nu au preț urmărit: intră ca neschimbate, deci diferența e cea a pieselor urmărite,
+          // iar procentul se raportează la tot ce costa build-ul atunci, cu ele cu tot
+          const fixed = CATS.reduce((sum, [k]) => sum + customs(k).reduce((s, e) => s + e.price * e.q, 0), 0);
+          return was && Math.abs(d) >= 0.005 ? `<div class="${d < 0 ? 'down' : 'up'}">${d < 0 ? '▼' : '▲'} ${esc(lei(Math.abs(d)))} (${(Math.abs(d) / (was + fixed) * 100).toFixed(1)}%) față de ziua alegerii${nCustom ? `; ${nCustom === 1 ? 'piesa cu preț introdus de mână e socotită neschimbată' : 'piesele cu preț introdus de mână sunt socotite neschimbate'}` : ''}</div>` : '';
         })()}
-        <div class="muted">${pw.known ? `Consum estimat ~${pw.load} W · sursă recomandată ≥ ${pw.rec} W${pw.cpuGuess ? ' (TDP procesor necunoscut, presupus 95 W)' : ''}${pw.gpuGuess ? ' (consumul plăcii video e aproximat din sursa recomandată de producător)' : ''}`
+        <div class="muted">${pw.known ? `Consum estimat ~${pw.load} W · sursă recomandată ≥ ${pw.rec} W${pw.cpuGuess ? ' (TDP procesor necunoscut, presupus 95 W)' : ''}${pw.gpuGuess ? ' (consumul plăcii video e aproximat din sursa recomandată de producător)' : ''}${blind.length ? ` – estimare incompletă: ${manualText(blind)}, fără date de consum${blind.includes('cpu') ? ' (presupus 95 W)' : ''}. Verifică manual sursa.` : ''}`
           : pw.gpuUnknown ? 'Consum: nu pot estima consumul plăcii video (model necunoscut) – verifică manual sursa.'
-            : 'Consumul se estimează după ce alegi procesorul sau placa video.'}</div></div>
+            : blind.length ? `Consum: nu pot estima – ${manualText(blind)}, fără date de consum. Verifică manual sursa.`
+              : 'Consumul se estimează după ce alegi procesorul sau placa video.'}</div></div>
       ${all.length ? `<div class="card"><h2>Compară prețurile cu ziua</h2>
         <div class="toolbar"><input id="b-since" type="date" min="${esc(all.map(e => e.p.history[0][0]).sort()[0])}" max="${today()}" value="${esc(all.map(e => e.on).filter(Boolean).sort()[0] || today())}">
           <button data-act="restamp">Aplică la toate</button></div>
-        <div class="muted">Setează ziua de la care se măsoară scumpirea sau ieftinirea fiecărei piese. Prețul din acea zi e luat din istoric; la o piesă urmărită abia mai târziu se pornește de la prima ei zi cu preț.</div></div>` : ''}
+        <div class="muted">Setează ziua de la care se măsoară scumpirea sau ieftinirea fiecărei piese. Prețul din acea zi e luat din istoric; la o piesă urmărită abia mai târziu se pornește de la prima ei zi cu preț.${nCustom ? ` ${nCustom === 1 ? 'Piesa adăugată din link nu are istoric: rămâne' : 'Piesele adăugate din link nu au istoric: rămân'} la prețul introdus de mână.` : ''}</div></div>` : ''}
       <div class="card"><h2>Compatibilitate</h2><ul id="issues">${
         issues.map(i => `<li class="${i.level}">${esc(i.text)}</li>`).join('') ||
         '<li class="info">Alege cel puțin două componente ca să verific compatibilitatea.</li>'}</ul></div>
@@ -588,22 +809,54 @@ function renderBuild() {
 
 // Linkul de build: „cpu:PNK*20261223,storage:PNK*2*20261223~PNK”. După PNK pot urma numărul de bucăți (dacă e peste 1)
 // și ziua alegerii (AAAALLZZ), ca diferența „față de ziua alegerii” să rămână aceeași și pe alt dispozitiv.
+// O piesă adăugată din link e „link-COD*p<prețul în bani>*s<cuvintele din link>*n<numele>”, tot cu bucăți și zi; numele apare doar
+// dacă e altul decât cel dedus din link și e scris doar cu litere, cifre, „-” și „_XX” (octeți în hexa), ca să nu se
+// încurce cu separatorii linkului și să rămână întreg prin aplicațiile de mesaje.
+const nameEnc = s => encodeURIComponent(s).replace(/[_.~*'()!]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()).replace(/%/g, '_');
+const linkPart = e => {
+  if (!e.custom) return e.pnk;
+  const link = parseEmagLink(e.url);
+  if (link.err) return '';
+  return `link-${link.id}*p${Math.round(e.price * 100)}` + (link.slug ? '*s' + link.slug : '') + (e.name === slugName(link) ? '' : '*n' + nameEnc(e.name));
+};
 const buildLink = () => {
   const b = CATS.filter(([k]) => build[k]?.length)
-    .map(([k]) => `${k}:` + build[k].map(e => e.pnk + (e.q > 1 ? '*' + e.q : '') + (validDay(e.on) ? '*' + e.on.replace(/-/g, '') : '')).join('~')).join(',');
+    .map(([k]) => `${k}:` + build[k].map(e => linkPart(e) + (e.q > 1 ? '*' + e.q : '') + (validDay(e.on) ? '*' + e.on.replace(/-/g, '') : '')).join('~')).join(',');
   return location.href.split('#')[0] + '#/build' + (b ? '?b=' + b : '');
 };
+/** O piesă adăugată din link, citită dintr-un link de build: tot ce vine e verificat din nou (cleanCustom). null = date invalide. */
+function customFromLink(k, code, more) {
+  const e = { q: 1 };
+  let slug = '';
+  for (const t of more) {
+    if (/^\d{8}$/.test(t)) e.on = `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6)}`;
+    else if (/^\d{1,2}$/.test(t)) e.q = Number(t);
+    else if (/^p\d{1,9}$/.test(t)) e.price = Number(t.slice(1)) / 100;
+    else if (/^s[A-Za-z0-9_-]{1,200}$/.test(t)) slug = t.slice(1);
+    else if (/^n[A-Za-z0-9_-]*$/.test(t)) { try { e.name = decodeURIComponent(t.slice(1).replace(/_/g, '%')); } catch { /* nume stricat: rămâne cel dedus din link */ } }
+  }
+  if (!/^[A-Za-z0-9]{4,20}$/.test(code)) return null;
+  e.url = `https://www.emag.ro/${slug ? slug + '/' : ''}pd/${code}/`;
+  return cleanCustom(e, k);
+}
 /** Citește parametrul b al unui link de build (cu sau fără zi, linkurile vechi nu o au). Întoarce categorie -> [{ pnk, q, on }]
-    doar cu piesele care există în date; categoriile necunoscute și dublurile sunt ignorate. */
-function parseBuildLink(b) {
+    doar cu piesele care există în date, plus piesele adăugate din link (întregi, verificate); categoriile necunoscute și
+    dublurile sunt ignorate. stats.bad numără piesele adăugate din link care au fost ignorate fiindcă aveau date invalide. */
+function parseBuildLink(b, stats = { bad: 0 }) {
   const out = {};
   for (const pair of b.split(',')) {
     const [k, list] = pair.split(':');
-    if (!Object.hasOwn(CAT, k) || !list || !G[k] || out[k]) continue;
+    if (!Object.hasOwn(CAT, k) || !list || out[k]) continue;
     const items = [];
     for (const x of list.split('~')) {
       const [pnk, ...more] = x.split('*');
-      if (!Object.hasOwn(G[k].items, pnk) || items.some(e => e.pnk === pnk)) continue;
+      if (pnk.startsWith('link-')) {
+        const c = customFromLink(k, pnk.slice(5), more);
+        if (!c) stats.bad++;
+        else if (!items.some(e => e.custom && e.id === c.id)) items.push(c);
+        continue;
+      }
+      if (!G[k] || !Object.hasOwn(G[k].items, pnk) || items.some(e => e.pnk === pnk)) continue;
       const e = { pnk, q: 1 };
       for (const t of more) {
         if (/^\d{8}$/.test(t)) { const d = `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6)}`; if (validDay(d)) e.on = d; }
@@ -618,10 +871,12 @@ function parseBuildLink(b) {
 /** Înlocuiește build-ul cu piesele dintr-un link. Piesele care erau deja în build își păstrează ziua și prețul alegerii;
     la cele noi venite cu zi, prețul de pornire se ia din istoric pentru ziua aceea (cele fără zi sunt ștampilate azi de stampBuild). */
 function applyBuildLink(linked) {
-  const old = Object.fromEntries(Object.entries(build).flatMap(([k, l]) => l.map(e => [k + '/' + e.pnk, e])));
+  const old = Object.fromEntries(Object.entries(build).flatMap(([k, l]) => l.filter(e => !e.custom).map(e => [k + '/' + e.pnk, e])));
   for (const k of Object.keys(build)) delete build[k];
   for (const [k, items] of Object.entries(linked)) {
-    build[k] = items.map(({ pnk, q, on }) => {
+    build[k] = items.map(it => {
+      if (it.custom) return it;          // vine întreagă din link: nume, preț scris de mână și ziua lui
+      const { pnk, q, on } = it;
       const o = old[k + '/' + pnk];
       const s = o?.at ? o : on ? pickOn(G[k].items[pnk], on) : null;
       return s ? { pnk, q, at: s.at, on: s.on, ...(s.first ? { first: true } : {}) } : { pnk, q };
@@ -699,7 +954,7 @@ function renderList({ id, mode, title, items, cat, facets, head }) {
         ${emagData ? '' : `<label class="check"><input id="f-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label>`}
         ${mode === 'pick' ? `<label class="check"><input id="f-compat" type="checkbox" ${st.compat ? 'checked' : ''}> doar compatibile cu build-ul</label>` : ''}
         ${mode !== 'fav' ? `<label class="check"><input id="f-fav" type="checkbox" ${st.fav ? 'checked' : ''}> doar favorite ★</label>` : ''}
-        ${mode === 'prices' ? `<label class="check"><input id="f-gone" type="checkbox" ${st.gone ? 'checked' : ''}> ${emagData ? 'și cele care nu mai sunt în stoc la eMAG' : 'și cele dispărute din listă'}</label>` : ''}
+        ${mode === 'prices' ? `<label class="check"><input id="f-gone" type="checkbox" ${st.gone ? 'checked' : ''}> ${emagData ? 'și cele care nu mai apar ca vândute de eMAG' : 'și cele dispărute din listă'}</label>` : ''}
         ${facetHtml}
         <button class="primary filters-close" data-act="filters" id="f-apply">Arată produsele</button>
       </aside>
@@ -1083,7 +1338,7 @@ async function renderRecs() {
       const cheapest = offers.map(best).sort((a, b) => a.price - b.price)[0];
       const emag = offers.filter(o => hasEmag(o.p)).sort((a, b) => emagPrice(a.p) - emagPrice(b.p))[0];
       const emagTag = o => `<span class="seller emag${emagNote(o.p) ? ' wrap' : ''}">vândut de eMAG${esc(emagNote(o.p))}</span>`;
-      let rows = `<div class="muted">${emagData ? 'Nu e acum în stoc la eMAG.' : 'Nu apare acum în produsele citite de pe eMAG.'}</div>`;
+      let rows = `<div class="muted">${emagData ? 'Nu apare acum ca vândut de eMAG.' : 'Nu apare acum în produsele citite de pe eMAG.'}</div>`;
       if (cheapest) {
         // primul rând: cea mai ieftină ofertă, cu vânzătorul prețului arătat; al doilea, doar dacă aceea nu e a eMAG: cea mai ieftină ofertă eMAG
         rows = cheapest.who === 'eMAG' ? recOfferRow(k, cheapest.o, cheapest.price, emagTag(cheapest.o))
@@ -1112,17 +1367,23 @@ function route() {
   if (b != null) {
     // Link de build primit. Build-ul salvat nu se înlocuiește niciodată pe tăcute: un link fără nicio piesă cunoscută e
     // ignorat, iar dacă există deja alt build se întreabă întâi (cel vechi rămâne salvat în „emag-build-prev”).
-    const linked = parseBuildLink(b);
-    const sig = x => CATS.map(([k]) => (x[k] || []).map(e => e.pnk + '*' + e.q).sort().join('~')).join(',');
+    const seen = { bad: 0 };
+    const linked = parseBuildLink(b, seen);
+    const sig = x => CATS.map(([k]) => (x[k] || []).map(e => (e.custom ? `link-${e.id}*${e.q}*${e.price}` : e.pnk + '*' + e.q)).sort().join('~')).join(',');
     let use = Object.keys(linked).length > 0;
     if (use && Object.values(build).some(l => l.length) && sig(linked) !== sig(build)) {
       use = confirm('Linkul conține alt build. Înlocuiesc build-ul salvat în acest browser?');
       if (use) store.set('emag-build-prev', build);
     }
+    // Pagina Build spune o dată câte piese adăugate din link au fost ignorate, dar numai dacă linkul a fost folosit sau nu
+    // avea nimic de folosit. La un link refuzat build-ul a rămas cel vechi: nu e nimic de spus despre piesele din link.
+    if (use || !Object.keys(linked).length) linkLost = seen.bad;
     if (use) { applyBuildLink(linked); page = 'build'; arg = undefined; }
     history.replaceState(null, '', use ? '#/build' : '#/' + path);   // în ambele cazuri linkul dispare din adresă
   }
   stampBuild();
+  // formularele de pe Build nu rămân deschise după ce pleci de pe pagină, iar nota despre un link primit nu apare mai târziu, la altă vizită
+  if (['alege', 'preturi', 'favorite', 'exemple', 'recomandari'].includes(page)) { linkForm = priceEdit = null; linkLost = 0; }
   const tab = page === 'alege' ? 'build' : page;
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
   const where = location.hash.split('?')[0];
@@ -1162,15 +1423,31 @@ function onClick(e) {
   const act = btn?.dataset.act;
   const row = e.target.closest('tr.row');
   const pnk = row?.dataset.pnk || btn?.dataset.pnk;
+  // o piesă urmărită e recunoscută după data-pnk, una adăugată din link după data-id
+  const hit = x => (x.custom ? x.id === btn.dataset.id : x.pnk === btn.dataset.pnk);
   if (act === 'remove') {
-    build[btn.dataset.slot] = (build[btn.dataset.slot] || []).filter(e => e.pnk !== btn.dataset.pnk);
+    build[btn.dataset.slot] = (build[btn.dataset.slot] || []).filter(e => !hit(e));
     saveBuild(); renderBuild();
   }
   else if (act === 'qty') {
-    const e = (build[btn.dataset.slot] || []).find(x => x.pnk === btn.dataset.pnk);
+    const e = (build[btn.dataset.slot] || []).find(hit);
     if (e) e.q = Math.max(1, Math.min(20, e.q + Number(btn.dataset.d)));
     saveBuild(); renderBuild();
   }
+  else if (act === 'link-open' && Object.hasOwn(CAT, btn.dataset.slot)) {
+    // al doilea click pe același buton închide formularul; deschis de pe alt rând, păstrează ce era scris
+    linkForm = linkForm?.slot === btn.dataset.slot ? null : { url: '', price: '', name: '', auto: '', ...linkForm, slot: btn.dataset.slot, errUrl: '', errPrice: '' };
+    renderBuild();
+    $('#b-link-url')?.focus();
+  }
+  else if (act === 'link-close') closeForm('b-link-form');
+  else if (act === 'price-edit') {
+    priceEdit = { slot: btn.dataset.slot, id: btn.dataset.id };
+    renderBuild();
+    const input = $('#b-price');
+    input?.focus(); input?.select?.();
+  }
+  else if (act === 'price-close') closeForm('b-price-form');
   else if (act === 'restamp') { const d = $('#b-since').value; if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d <= today()) { restampBuild(d); renderBuild(); } }
   else if (act === 'clear') { for (const k of Object.keys(build)) delete build[k]; saveBuild(); renderBuild(); }
   else if (act === 'share') {
@@ -1179,11 +1456,11 @@ function onClick(e) {
   }
   else if (act === 'use-example') {
     const ex = examples[Number(btn.dataset.i)];
-    const mine = CATS.some(([k]) => !CAT[k].optional && lines(k).length);
+    const mine = CATS.some(([k]) => !CAT[k].optional && (lines(k).length || customs(k).length));
     // se spune dinainte tot ce se schimbă: piesele de bază (cu toată stocarea) sunt înlocuite și se bifează „doar oferte eMAG”
     // (în datele „doar eMAG” bifa nu există: prețurile sunt oricum cele eMAG și preferința salvată rămâne cum era)
     const what = [];
-    if (mine) what.push('• Piesele de bază din build-ul tău sunt înlocuite cu cele din exemplu' + (lines('storage').length ? ', inclusiv toată stocarea: SSD-urile / HDD-urile alese acum sunt scoase și rămâne doar SSD-ul din exemplu' : '') + '. Piesele opționale (ventilatoare, monitor, mouse, tastatură) rămân.');
+    if (mine) what.push('• Piesele de bază din build-ul tău sunt înlocuite cu cele din exemplu' + (lines('storage').length || customs('storage').length ? ', inclusiv toată stocarea: SSD-urile / HDD-urile alese acum sunt scoase și rămâne doar SSD-ul din exemplu' : '') + '. Piesele opționale (ventilatoare, monitor, mouse, tastatură) rămân.');
     if (!emagOnly()) what.push('• Se bifează „doar oferte eMAG”, fiindcă exemplele sunt calculate la prețuri eMAG: toate paginile vor arăta doar produsele cu ofertă eMAG, la prețul eMAG. O poți debifa oricând din pagina Build.');
     if (ex && (!what.length || confirm('Pun acest exemplu în build?\n\n' + what.join('\n\n')))) {
       Object.assign(build, JSON.parse(JSON.stringify(ex.build)));
@@ -1239,11 +1516,20 @@ function parseBackup(text) {
   try { d = JSON.parse(text); } catch { throw new Error('Fișierul nu e un export valid.'); }
   if (d?.app !== 'emag-tracker' || typeof d.build !== 'object' || !Array.isArray(d.favs)) throw new Error('Fișierul nu e un export eMAG Tracker.');
   const b = {};
+  let badLinks = 0;                      // piese adăugate din link cu date invalide (link de pe alt site, preț imposibil): ignorate și numărate
   const num = v => typeof v === 'number' && Number.isFinite(v);
   const obj = v => !!v && typeof v === 'object' && !Array.isArray(v);
   for (const [k, list] of Object.entries(d.build || {})) {
     if (!Object.hasOwn(CAT, k) || !Array.isArray(list)) continue;
-    const items = list.filter(e => e && typeof e.pnk === 'string').map(e => {
+    const seen = new Set();
+    const items = list.filter(e => e && (e.custom || typeof e.pnk === 'string')).map(e => {
+      if (e.custom) {                    // nimic din fișier nu e luat de bun: linkul, prețul, bucățile și numele trec prin cleanCustom
+        const c = cleanCustom(e, k);
+        if (!c) badLinks++;
+        if (!c || seen.has(c.id)) return null;
+        seen.add(c.id);
+        return c;
+      }
       const out = { pnk: e.pnk, q: Math.max(1, Math.min(20, parseInt(e.q) || 1)) };
       // ziua și prețul alegerii se păstrează doar dacă sunt valide; altfel (și la exporturile vechi, care nu le au)
       // piesa pornește de la prețul de azi, prin stampBuild
@@ -1253,7 +1539,7 @@ function parseBackup(text) {
         if (e.first === true) out.first = true;
       }
       return out;
-    });
+    }).filter(Boolean);
     if (items.length) b[k] = CAT[k].multi ? items : items.slice(0, 1);
   }
   // filtrele: doar câmpurile cunoscute, de tipul așteptat (un fișier stricat nu trebuie să blocheze paginile de listă)
@@ -1266,7 +1552,7 @@ function parseBackup(text) {
     if (obj(f.sel)) st.sel = Object.fromEntries(Object.entries(f.sel).filter(([, v]) => Array.isArray(v)).map(([key, v]) => [key, v.filter(x => typeof x === 'string')]));
   }
   return {
-    build: b,
+    build: b, badLinks,
     favs: d.favs.filter(x => typeof x === 'string'),
     filters,
     pref: typeof d.pref?.emagOnly === 'boolean' ? { emagOnly: d.pref.emagOnly } : null,   // exporturile vechi nu au preferința: rămâne cea curentă
@@ -1290,9 +1576,10 @@ async function importData(file) {
   try {
     const d = parseBackup(await file.text());
     const parts = Object.values(d.build).reduce((n, l) => n + l.length, 0);
-    if (!confirm(`Fișierul conține ${parts} piese în build și ${d.favs.length} favorite.\nÎnlocuiesc datele din acest browser cu ele?`)) return;
+    const lost = !d.badLinks ? '' : d.badLinks === 1 ? 'O piesă adăugată din link are date invalide și e ignorată.' : `${d.badLinks} piese adăugate din link au date invalide și sunt ignorate.`;
+    if (!confirm(`Fișierul conține ${parts} piese în build și ${d.favs.length} favorite.${lost && '\n' + lost}\nÎnlocuiesc datele din acest browser cu ele?`)) return;
     applyBackup(d);
-    msg.textContent = `Importat: ${parts} piese în build, ${d.favs.length} favorite.`;
+    msg.textContent = `Importat: ${parts} piese în build, ${d.favs.length} favorite.${lost && ' ' + lost}`;
   } catch (err) {
     msg.textContent = err.message;
   }
@@ -1304,7 +1591,16 @@ async function init() {
   saveFavs();
   const view = $('#view');
   view.addEventListener('click', onClick);
-  view.addEventListener('input', e => { if (current && e.target.closest('.filters')) readFilters(); });
+  view.addEventListener('input', e => { if (current && e.target.closest('.filters')) readFilters(); if (e.target.id === 'b-link-url') linkTyped(); });
+  // formularele de pe pagina Build: Enter trimite (submit), Escape închide
+  view.addEventListener('submit', e => {
+    e.preventDefault();
+    if (e.target.id === 'b-link-form') linkSubmit(); else if (e.target.id === 'b-price-form') priceSubmit();
+  });
+  view.addEventListener('keydown', e => {
+    const form = e.key === 'Escape' && e.target.closest?.('#b-link-form, #b-price-form');
+    if (form) closeForm(form.id);
+  });
   view.addEventListener('change', e => {
     if (current && e.target.id === 'f-sort') readFilters();
     if (e.target.id === 'b-emag') { pref.emagOnly = e.target.checked; store.set('emag-pref', pref); route(); }

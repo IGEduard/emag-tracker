@@ -7,6 +7,8 @@ preturilor in data/<id>.json si extrage atributele de compatibilitate
 Cu "emag_only": true in config.json se citeste doar listarea filtrata "Livrat de eMAG", pana la capatul ei:
 un produs care nu mai apare in ea nu mai e in stoc la eMAG. Produsele disparute se sterg din fisier abia dupa
 prune_days zile (prune_days_emag daca au avut vreodata pret eMAG).
+Cu "emag_offer_checks": false pe o cautare nu se mai deschid paginile de produs ale cardurilor vandute de altii
+(vezi offer_checks).
 
 Foloseste doar biblioteca standard. Rulare:  python tracker/scrape.py
 Cod de iesire: 0 = toate cautarile citite si salvate; 1 = cel putin una a esuat (restul sunt salvate);
@@ -35,6 +37,7 @@ UA = (
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 )
 MISS_LIMIT = 3          # dupa cate rulari la rand in care nu l-am vazut (listare taiata) socotim un produs disparut
+OFFER_STALE_DAYS = 7    # fara verificari (emag_offer_checks false), doua treceri: cat mai e crezuta o oferta eMAG secundara
 SPEC_RETRY_DAYS = 7     # dupa cate zile reincercam o pagina care n-a avut tabel de specificatii
 SPEC_EMPTY = "_empty"   # cheie rezervata in data/specs/<id>.json: {pnk: ziua ultimei incercari fara rezultat}
 
@@ -1056,10 +1059,29 @@ def update_history(doc: dict, items: list[dict], today: str, complete: bool = Tr
 
 # --------------------------------------------------------------------------- main
 
+def offer_checks(s: dict) -> bool:
+    """Se deschid paginile de produs ale cardurilor vandute de altii, ca sa gasim o oferta eMAG secundara?
+    Da, in afara de cautarile cu "emag_offer_checks": false in config.json (mouse-uri, tastaturi, monitoare:
+    sute de carduri ale altor vanzatori, deci zeci de pagini de produs pe zi, la nesfarsit).
+
+    Fara verificari, in modul emag_only un card al carui vanzator nu e exact eMAG e ca si cum n-ar fi in listare:
+    nu e listat, nu primeste punct in istoric. Un produs listat care ajunge sa apara doar asa iese din listare
+    dupa regulile obisnuite (update_history, update_emag) si e sters mai tarziu de prune.
+    In modul cu doua treceri se sare doar peste paginile de produs. O oferta eMAG secundara (card vandut de altul)
+    nu mai poate fi reconfirmata: ramane cum era cel mult OFFER_STALE_DAYS zile de la ultima citire a pretului
+    (emag_seen), apoi nu mai e socotita oferta curenta (emag_listed scos; seria "emag" ramane) - vezi read_search.
+
+    Doar un false scris ca atare opreste verificarile. Orice altceva le lasa pornite (alegerea fara risc pentru
+    date); pentru o valoare care nu e true / false / null, read_search da un avertisment."""
+    return s.get("emag_offer_checks") is not False
+
+
 def read_emag_only(s: dict, prods: dict, cfg: dict, delay: float) -> tuple[list[dict], bool]:
     """Modul emag_only: listarea filtrata "Livrat de eMAG" ESTE listarea; cea generala nu se citeste deloc.
     Intoarce (produse, complet). Nu ia niciodata o listare generala drept listarea eMAG: fara adresa filtrata
-    sau fara dovada ca filtrul e respectat, cautarea esueaza (RuntimeError) si documentul ei ramane cum era."""
+    sau fara dovada ca filtrul e respectat, cautarea esueaza (RuntimeError) si documentul ei ramane cum era.
+    Intoarce toate cardurile citite, si la cautarile fara verificari (offer_checks): pe cele ale altor vanzatori
+    le arunca read_search, dupa ce verificarile de aici s-au facut pe listarea intreaga."""
     eurl = emag_url(s["url"])
     if not eurl:
         raise RuntimeError("adresa cautarii nu poate fi filtrata la produsele livrate de eMAG (emag_only)")
@@ -1071,17 +1093,40 @@ def read_emag_only(s: dict, prods: dict, cfg: dict, delay: float) -> tuple[list[
         raise RuntimeError("vanzatorii lipsesc din listare (structura paginii s-a schimbat?): nu pot verifica filtrul eMAG")
     if not filtered:
         raise RuntimeError("filtrul eMAG pare ignorat de site")
+    # fara verificari (offer_checks) raman doar cardurile vandute de eMAG: daca nu e niciunul, nu scoatem tot
+    sold = None if offer_checks(s) else sum(1 for it in items if it["seller"] == "eMAG")
+    if sold == 0:
+        raise RuntimeError(f"niciun card vandut de eMAG printre cele {len(items)} citite (numele vanzatorului s-a schimbat?)")
     # comparam cu produsele care aveau oferta eMAG, nu cu toate cele listate: la prima rulare dupa trecerea
     # la emag_only cele listate vin si din vechea listare generala
     was_emag = sum(1 for p in prods.values() if p.get("listed") and p.get("emag_listed"))
+    if sold is not None:
+        # fara verificari comparam cardurile vandute de eMAG cu produsele al caror card era vandut de eMAG (sau cu
+        # vanzator nestiut), nu si cu cele care aveau doar oferta eMAG secundara: acelea ies oricum la prima rulare
+        # dupa oprirea verificarilor si altfel ar face dintr-o listare completa una "incompleta" trei rulari la rand
+        was_emag = sum(1 for p in prods.values() if p.get("listed") and p.get("emag_listed")
+                       and (p.get("seller") or "eMAG") == "eMAG")
     if not complete:
         print(f"  ATENTIE: listarea eMAG nu s-a terminat in {cap} pagini (max_pages_emag): citita partial; "
               f"produsele nevazute raman listate pana la {MISS_LIMIT} rulari la rand", file=sys.stderr)
-    elif was_emag >= 40 and len(items) < was_emag / 2:
+    elif was_emag >= 40 and (len(items) if sold is None else sold) < was_emag / 2:
         # "capat" atins suspect de devreme (paginare schimbata?): nu scoatem jumatate din produse pe baza lui
-        print(f"  ATENTIE: listarea eMAG s-a terminat dupa doar {len(items)} produse (cu oferta eMAG erau {was_emag}); "
+        # (fara verificari raman doar cardurile vandute de eMAG, deci pe ele le comparam cu cele care aveau oferta eMAG)
+        print(f"  ATENTIE: listarea eMAG s-a terminat dupa doar {len(items)} produse"
+              + ("" if sold is None else f", din care {sold} vandute de eMAG") + f" (cu oferta eMAG erau {was_emag}); "
               "o tratez ca incompleta", file=sys.stderr)
         complete = False
+    if sold is not None and complete:
+        # card fara vanzator: nu stim al cui e pretul, deci nu il luam drept pret eMAG; dar nici nu scoatem pe baza
+        # lui un produs pe care il stiam cu oferta eMAG. Rularea conteaza ca incompleta (regula rularilor ratate).
+        unsure = sum(1 for it in items if not it["seller"] and prods.get(it["pnk"], {}).get("listed")
+                     and prods[it["pnk"]].get("emag_listed"))
+        if unsure:
+            print((f"  ATENTIE: {unsure} produse cu oferta eMAG au acum cardul fara vanzator; nu le scot pe baza lui: "
+                   if unsure > 1 else
+                   "  ATENTIE: 1 produs cu oferta eMAG are acum cardul fara vanzator; nu il scot pe baza lui: ")
+                  + "tratez listarea ca incompleta", file=sys.stderr)
+            complete = False
     return items, complete
 
 
@@ -1116,8 +1161,19 @@ def read_search(s: dict, doc: dict, cfg: dict, delay: float, offer_budget: int, 
     emag_only = bool(cfg.get("emag_only"))
     prods = doc.get("products", {})
     was_gone = {pnk for pnk, p in prods.items() if not p.get("listed")}
+    checks = offer_checks(s)    # False = fara pagini de produs pentru cardurile vandute de altii
+    others = 0                  # cate carduri vandute de altii raman neverificate (doar cand checks e False)
+    nameless = 0                # la fel, carduri fara vanzator
+    opt = s.get("emag_offer_checks")
+    if opt is not None and not isinstance(opt, bool):
+        print(f'  ATENTIE: "emag_offer_checks" trebuie sa fie true sau false in config.json, nu '
+              f"{json.dumps(opt, ensure_ascii=False)}; verificarile raman pornite pentru aceasta cautare", file=sys.stderr)
     if emag_only:
         items, complete = read_emag_only(s, prods, cfg, delay)
+        if not checks:
+            others = sum(1 for it in items if it["seller"] and it["seller"] != "eMAG")
+            nameless = sum(1 for it in items if not it["seller"])
+            items = [it for it in items if it["seller"] == "eMAG"]     # restul: ca si cum n-ar fi fost in listare
     else:
         items, complete = scrape_search(s, delay)
     if not items:
@@ -1183,6 +1239,14 @@ def read_search(s: dict, doc: dict, cfg: dict, delay: float, offer_budget: int, 
             # la alt vanzator se verifica direct pe pagina lor, ca sa nu ramana cu un pret eMAG vechi
             todo += [it for it in items if it["pnk"] not in emag_set and it["pnk"] not in emag_prices
                      and prods.get(it["pnk"], {}).get("emag_listed")]
+        if not checks:
+            # verificarea e oprita pentru aceasta cautare: nicio pagina de produs (in modul emag_only nici nu mai e
+            # ce verifica, cardurile altor vanzatori au fost aruncate mai sus)
+            if not emag_only:
+                skipped = [it for it in items if it["pnk"] in emag_set and it["pnk"] not in emag_prices]
+                others = sum(1 for it in skipped if it["seller"])
+                nameless = len(skipped) - others
+            todo = []
         # cele mai vechi verificari intai, ca limita de cereri sa nu lase mereu aceleasi produse pe dinafara
         todo.sort(key=lambda it: prods.get(it["pnk"], {}).get("emag_seen", ""))
         checked: set[str] = set()
@@ -1208,7 +1272,24 @@ def read_search(s: dict, doc: dict, cfg: dict, delay: float, offer_budget: int, 
                 pending_specs[it["pnk"]] = parse_specs(page)   # tot am pagina, iau si specificatiile
         if todo:
             print(f"  vandute de altii, verificate pentru oferta eMAG: {len(checked)} (gasite {sum(1 for it in todo if it['pnk'] in emag_prices)}, ramase {len(todo) - len(checked)})")
+        if not checks:
+            print(f"  vandute de altii, neverificate (verificarea e oprita pentru aceasta cautare): {others}")
+            if nameless:
+                print(f"  carduri fara vanzator, neverificate: {nameless}")
         update_emag(doc, emag_set, emag_prices, checked, today, emag_known)
+        if not checks and not emag_only:
+            # fara pagina produsului, oferta eMAG a unui produs afisat la alt vanzator nu mai poate fi reconfirmata:
+            # pretul ei vechi nu ramane "oferta de acum" la nesfarsit, ci cel mult OFFER_STALE_DAYS zile de la ultima
+            # citire. Seria "emag", emag_seen si emag_no raman neatinse; un card vandut de eMAG o readuce.
+            stale = (now - timedelta(days=OFFER_STALE_DAYS)).strftime("%Y-%m-%d")
+            dropped = 0
+            for it in items:
+                p = prods.get(it["pnk"], {})
+                if it["pnk"] not in emag_prices and p.get("emag_listed") and str(p.get("emag_seen") or "") < stale:
+                    del p["emag_listed"]
+                    dropped += 1
+            if dropped:
+                print(f"  oferte eMAG secundare neconfirmate de peste {OFFER_STALE_DAYS} zile, nu mai sunt socotite curente: {dropped}")
     doc["updated"] = now.strftime("%Y-%m-%d %H:%M")
     doc["complete"] = complete
     # stergerea vine ultima: doar dupa ce toata cautarea a fost citita cu succes

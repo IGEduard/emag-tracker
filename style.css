@@ -185,6 +185,22 @@ table.build td.c-sel { min-width: 260px; }
 #issues li.warn::before { content: "!"; color: var(--warn); left: 6px; }
 #issues li.ok::before { content: "✓"; color: var(--good); }
 #issues li.info::before { content: "?"; color: var(--muted); left: 5px; }
+/* piese adăugate din link eMAG: buton discret lângă „+ Alege…”, formular pe un rând sub categorie,
+   rândul piesei fără poză și fără istoric */
+table.build button.link { margin-left: var(--s2); }
+table.build .c-act button.link, table.build .c-price button.link { display: block; margin: var(--s1) 0 0 auto; }
+.nothumb { width: var(--thumb); height: var(--thumb); flex: none; display: grid; place-items: center; background: var(--chip);
+  color: var(--muted); border-radius: var(--radius-sm); font-size: var(--fs-xs); }
+tr.custom .sel a { overflow-wrap: anywhere; }
+tr.linkmsg td { padding-top: 0; font-size: var(--fs-sm); }
+.link-form { display: grid; grid-template-columns: minmax(0, 240px) minmax(0, 1fr); gap: 0 var(--s3); max-width: 760px; }
+.link-form .wide { grid-column: 1 / -1; }
+.link-form b { margin-bottom: var(--s2); }
+.link-form .reason { display: block; }
+.link-form-actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-bottom: var(--s2); }
+.price-form { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--s2); margin-top: var(--s1); }
+.price-form input { width: 110px; min-width: 0; }
+.price-form .reason { flex: 1 1 100%; white-space: normal; margin: 0; }
 
 /* --------------------------------------------------------------- exemple */
 .ex-budget { margin: var(--s5) 0 var(--s3); }
@@ -326,6 +342,15 @@ tr.detail td { background: var(--bg); }
   table.build tr.slot-empty td:empty { display: none; }
   table.build tr.addmore { background: none; border: 0; padding: 0; margin-top: calc(-1 * var(--s1)); }
   table.build tr.addmore td:empty { display: none; }
+  /* piese adăugate din link: formularul e un card cu câmpurile unul sub altul, iar rândul piesei nu are minim / maxim și grafic */
+  table.build tr.slot-empty td:nth-child(2) { text-align: right; }
+  table.build tr.linkmsg { background: none; border: 0; padding: 0; margin-top: calc(-1 * var(--s1)); }
+  table.build tr.linkform td:empty, table.build tr.linkmsg td:empty { display: none; }
+  table.build tr.slot.custom { grid-template-areas: "cat act" "sel sel" "price price"; }
+  table.build tr.custom .c-hist, table.build tr.custom .c-chart { display: none; }
+  table.build .c-price button.link { margin-left: 0; }
+  .link-form { grid-template-columns: minmax(0, 1fr); }
+  .price-form { justify-content: flex-start; }
 
   /* build: totalul urcă deasupra listei de piese */
   .build-grid { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
