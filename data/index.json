@@ -1,5 +1,5 @@
 {
- "generated": "2026-12-28 12:49",
+ "generated": "2026-12-28 13:28",
  "emag_only": true,
  "searches": [
   {
@@ -7,7 +7,7 @@
    "name": "Plăci video",
    "category": "gpu",
    "url": "https://www.emag.ro/placi_video/stoc/c",
-   "updated": "2026-12-28 12:35",
+   "updated": "2026-12-28 13:28",
    "count": 126,
    "complete": true
   },
@@ -79,7 +79,7 @@
    "name": "Hard disk-uri",
    "category": "storage",
    "url": "https://www.emag.ro/hard_disk-uri/stoc/c",
-   "updated": "2026-12-28 12:45",
+   "updated": "2026-12-28 13:28",
    "count": 35,
    "complete": true
   },
@@ -115,8 +115,9 @@
    "name": "Tastaturi",
    "category": "keyboard",
    "url": "https://www.emag.ro/tastaturi/stoc/c",
-   "updated": "2026-12-28 09:30",
-   "count": 74
+   "updated": "2026-12-28 12:57",
+   "count": 281,
+   "complete": true
   }
  ]
 }
