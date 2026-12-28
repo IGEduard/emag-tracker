@@ -219,7 +219,7 @@ def clean(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def scrape_search(search: dict, delay: float, stop_if=None) -> tuple[list[dict], bool]:
+def scrape_search(search: dict, delay: float, stop_if=None, on_page=None) -> tuple[list[dict], bool]:
     """Citeste listarea pagina cu pagina. Intoarce (produse, complet).
 
     complet = True doar cand am ajuns la ultima pagina reala (pagina nu mai anunta una urmatoare);
@@ -230,6 +230,8 @@ def scrape_search(search: dict, delay: float, stop_if=None) -> tuple[list[dict],
     for n in range(1, int(search.get("max_pages", 5)) + 1):
         url = page_url(search["url"], n)
         page = fetch(url)
+        if on_page:
+            on_page(n, page)
         found = parse_listing(page)
         if not found:
             if n == 1:
@@ -253,23 +255,76 @@ def scrape_search(search: dict, delay: float, stop_if=None) -> tuple[list[dict],
     return list(items.values()), complete
 
 
+def filter_marker(page: str) -> bool | None:
+    """Spune pagina insasi ca filtrul "Livrat de eMAG" e aplicat? True / False, sau None cand nu se poate sti.
+
+    La tastaturi, mouse-uri si monitoare majoritatea cardurilor din listarea filtrata sunt ale altor vanzatori
+    (livrate de eMAG), deci ponderea vanzatorului eMAG nu poate decide singura daca filtrul a fost respectat.
+
+    1. Semnul sigur: eMAG scrie in pagina filtrele pe care serverul le-a aplicat,
+       EM.listingGlobals.conditions = {"filters": {"vendor": [1], "stock": ["stock"], ...}} (vendor 1 = eMAG).
+       E prezent pe fiecare pagina a listarii, si la adresele /search/.
+    2. Daca acel bloc lipseste (structura schimbata): adresa canonica (/vendor/emag/) si titlul sau h1
+       ("... Livrat de: eMAG"). Amandoua -> True; niciuna -> False; doar una, sau fara adresa canonica -> None,
+       adica decide regula veche (ponderea cardurilor vandute de eMAG).
+    """
+    m = re.search(r"EM\.listingGlobals\.conditions\s*=\s*", page)
+    if m:
+        try:
+            cond, _ = json.JSONDecoder().raw_decode(page, m.end())
+            filters = cond.get("filters") if isinstance(cond, dict) else None
+            if isinstance(filters, dict):
+                vendor = filters.get("vendor")
+                vendor = vendor if isinstance(vendor, list) else [vendor]
+                return any(str(v) == "1" for v in vendor)
+        except ValueError:
+            pass
+    canon = None
+    for tag in re.findall(r"<link\b[^<>]{0,400}>", page[:200000], re.I):
+        if re.search(r"""\brel\s*=\s*["']?canonical\b""", tag, re.I):
+            href = re.search(r"""\bhref\s*=\s*["']?([^"'\s>]+)""", tag, re.I)
+            canon = "/vendor/emag/" in href.group(1).lower() if href else None
+            break
+    if canon is None:
+        return None
+    head = ""
+    for name in ("title", "h1"):
+        t = re.search(rf"<{name}\b[^>]*>(.*?)</{name}>", page, re.S | re.I)
+        if t:
+            head += " " + html.unescape(re.sub(r"<[^>]+>", " ", t.group(1)))
+    said = bool(re.search(r"\blivrat\w*\s+de:?\s*emag\b", head, re.I))
+    if canon and said:
+        return True
+    return None if canon or said else False
+
+
 def scrape_emag(s: dict, eurl: str, cap: int, delay: float) -> tuple[list[dict], bool, bool]:
     """Citeste listarea filtrata "Livrat de eMAG". Intoarce (produse, complet, filtru respectat).
 
-    Filtru respectat = cel putin jumatate din carduri sunt vandute de eMAG. Dupa 6 pagini se vede daca e asa;
-    daca nu, nu mai citim restul degeaba. Verdictul se da doar pe aceste prime pagini: mai departe in listare
-    pot fi multe produse vandute de altii si doar livrate de eMAG, iar ele nu arata ca filtrul ar fi ignorat.
+    Fiecare pagina e intrebata daca filtrul e aplicat (filter_marker). O pagina care spune ca nu e aplicat
+    opreste citirea si da verdictul "nerespectat". Cand prima pagina spune ca e aplicat, citim pana la capat.
+    Cand prima pagina nu poate spune (None), ramane regula veche: cel putin jumatate din cardurile primelor
+    6 pagini sunt vandute de eMAG; daca nu, nu mai citim restul degeaba.
     """
     share = lambda its: sum(1 for it in its if it["seller"] == "eMAG") / max(1, len(its))
-    head = {}               # cate produse erau adunate la sfarsitul paginii 6
+    head = {}               # "n" = cate produse erau adunate la sfarsitul paginii 6; "mark" = verdictul paginilor
+
+    def check(n: int, page: str) -> None:
+        mark = filter_marker(page)
+        if n == 1 or mark is False:
+            head["mark"] = mark
 
     def stop(its: list[dict], n: int) -> bool:
-        if n != 6:
+        if head.get("mark") is False:
+            return True                      # o pagina spune ca filtrul nu e aplicat: nu citim mai departe
+        if n != 6 or head.get("mark"):
             return False
         head["n"] = len(its)
         return share(its) < 0.5
 
-    eitems, ecomplete = scrape_search({**s, "url": eurl, "max_pages": cap}, delay, stop_if=stop)
+    eitems, ecomplete = scrape_search({**s, "url": eurl, "max_pages": cap}, delay, stop_if=stop, on_page=check)
+    if head.get("mark") is not None:
+        return eitems, ecomplete and head["mark"], head["mark"]
     return eitems, ecomplete, share(eitems[:head.get("n", len(eitems))]) >= 0.5
 
 

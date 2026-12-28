@@ -41,12 +41,15 @@ iar cele fără ofertă eMAG nu apar în liste.
 
 - **Dispărut** înseamnă acum „nu mai e în stoc la eMAG”: produsul iese din liste în ziua în care nu mai apare
   în listarea eMAG. În build și la favorite rămâne, marcat „nu mai e în stoc la eMAG din … – preț vechi”;
-  în Prețuri îl vezi cu bifa „și cele dispărute din listă”.
+  în Prețuri îl vezi cu bifa „și cele care nu mai sunt în stoc la eMAG”.
 - Un produs care a avut preț eMAG se păstrează, cu istoricul lui, 120 de zile după ce a dispărut
   (`prune_days_emag`); dacă revine în stoc, istoricul continuă.
-- Produsele altor vânzători (fără preț eMAG vreodată) se păstrează 14 zile (`prune_days`), marcate „nu e vândut
-  de eMAG – nu mai e urmărit”, apoi sunt șterse din date. O piesă ștearsă care era în build e scoasă din
-  build, iar pagina Build spune asta o dată.
+- Produsele altor vânzători (fără preț eMAG vreodată) nu apar în liste. Dacă erau deja în build sau la favorite,
+  rămân acolo 14 zile (`prune_days`), marcate „nu e vândut de eMAG – nu mai e urmărit”, apoi sunt șterse din
+  date. O piesă ștearsă care era în build e scoasă din build, iar pagina Build spune asta o dată.
+- În listarea „Livrat de eMAG” intră și produse vândute de alți vânzători din depozitul eMAG (multe la mouse-uri
+  și tastaturi). Pentru ele se verifică pagina produsului, cel mult 60 pe categorie la o rulare, deci ofertele
+  eMAG ascunse sub alt vânzător apar în liste treptat, în câteva zile.
 
 Poți adăuga orice alt link de listare de pe emag.ro; filtrul eMAG e adăugat automat la citire:
 

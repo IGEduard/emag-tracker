@@ -2,7 +2,7 @@
   "delay_seconds": 2,
   "max_spec_fetches_per_search": 60,
   "max_emag_offer_fetches_per_search": 60,
-  "max_pages_emag": 20,
+  "max_pages_emag": 40,
   "emag_only": true,
   "prune_days": 14,
   "prune_days_emag": 120,

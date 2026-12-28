@@ -644,7 +644,9 @@ const FACET_SHOWN = 8;   // câte valori arată un filtru înainte de „arată 
 /** Produsele pe care o listă le poate arăta înainte de filtrele alese de utilizator. Aceeași regulă pentru rânduri,
     pentru numărătorile din filtre și pentru cele de pe categorii, ca cifrele să se potrivească cu ce se vede. */
 function canShow(p, mode, st) {
-  if (!p.listed) return mode === 'fav' || (mode === 'prices' && !!st?.gone);   // cele dispărute nu mai au ofertă eMAG, deci bifa lor le arată oricum
+  // cele dispărute nu mai au ofertă eMAG, deci bifa lor le arată oricum; cu date doar-eMAG, doar pe cele care au avut preț eMAG
+  // (produsele altor vânzători rămân în date 14 zile, dar nu au ce căuta în listele de prețuri)
+  if (!p.listed) return mode === 'fav' || (mode === 'prices' && !!st?.gone && (!emagData || hadEmag(p)));
   return !(emagOnly() && mode !== 'fav' && !hasEmag(p));
 }
 
@@ -697,7 +699,7 @@ function renderList({ id, mode, title, items, cat, facets, head }) {
         ${emagData ? '' : `<label class="check"><input id="f-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label>`}
         ${mode === 'pick' ? `<label class="check"><input id="f-compat" type="checkbox" ${st.compat ? 'checked' : ''}> doar compatibile cu build-ul</label>` : ''}
         ${mode !== 'fav' ? `<label class="check"><input id="f-fav" type="checkbox" ${st.fav ? 'checked' : ''}> doar favorite ★</label>` : ''}
-        ${mode === 'prices' ? `<label class="check"><input id="f-gone" type="checkbox" ${st.gone ? 'checked' : ''}> și cele dispărute din listă</label>` : ''}
+        ${mode === 'prices' ? `<label class="check"><input id="f-gone" type="checkbox" ${st.gone ? 'checked' : ''}> ${emagData ? 'și cele care nu mai sunt în stoc la eMAG' : 'și cele dispărute din listă'}</label>` : ''}
         ${facetHtml}
         <button class="primary filters-close" data-act="filters" id="f-apply">Arată produsele</button>
       </aside>
