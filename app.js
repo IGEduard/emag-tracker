@@ -145,17 +145,32 @@ function sincePick(e, p, cur) {
 const listState = store.get('emag-filters', {});
 const open = new Set();
 let current = null;           // pagina de listă afișată acum
+let filtersOpen = false;      // pe ecrane înguste filtrele stau ascunse până apeși „Filtre”
 
 const saveFavs = () => { store.set('emag-fav', [...favs]); $('#fav-count').textContent = favs.size ? `(${favs.size})` : ''; };
 const saveBuild = () => store.set('emag-build', build);
 
+/** Citește un JSON; la o eroare de rețea mai încearcă de două ori (conexiuni slabe pe telefon, server local ocupat). */
+async function getJson(url) {
+  for (let i = 0; ; i++) {
+    try {
+      const r = await fetch(url, { cache: 'no-cache' });
+      if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status });
+      return await r.json();
+    } catch (e) {
+      if (e.status || i >= 2) throw e;
+      await new Promise(done => setTimeout(done, 400 * (i + 1)));
+    }
+  }
+}
 async function loadAll() {
-  const r = await fetch('data/index.json', { cache: 'no-cache' });
-  if (!r.ok) throw new Error('Nu există încă date. Rulează: python tracker/scrape.py');
-  const index = await r.json();
+  let index;
+  try { index = await getJson('data/index.json'); }
+  catch (e) { throw new Error(e.status ? 'Nu există încă date. Rulează: python tracker/scrape.py' : 'Nu am putut încărca datele. Verifică internetul și reîncarcă pagina.'); }
   $('#generated').textContent = 'Ultima citire: ' + index.generated;
-  const docs = await Promise.all(index.searches.map(s =>
-    fetch(`data/${s.id}.json`, { cache: 'no-cache' }).then(x => x.json())));
+  let docs;
+  try { docs = await Promise.all(index.searches.map(s => getJson(`data/${s.id}.json`))); }
+  catch { throw new Error('Nu am putut încărca toate datele. Verifică internetul și reîncarcă pagina.'); }
   for (const doc of docs) {
     const key = doc.category || doc.id;
     let g = G[key];
@@ -342,7 +357,7 @@ function renderBuild() {
     const c = CAT[k], list = lines(k), has = G[k] && Object.keys(G[k].items).length;
     const label = `${one}${c.optional ? '<span class="sub">opțional</span>' : ''}`;
     if (!list.length) {
-      return `<tr><td class="cat">${label}</td><td colspan="4">` +
+      return `<tr class="slot-empty"><td class="cat">${label}</td><td colspan="4">` +
         (has ? `<a class="btn${c.optional ? '' : ' primary'}" href="#/alege/${k}">+ Alege ${low(one)}</a>` : '<span class="muted">nicio căutare urmărită pentru categoria asta</span>') +
         '</td><td></td></tr>';
     }
@@ -352,13 +367,13 @@ function renderBuild() {
       const qty = c.multi
         ? `<span class="qty"><button data-act="qty" data-d="-1" data-slot="${k}" data-pnk="${esc(pnk)}" title="Mai puține">−</button><b>${q}</b><button data-act="qty" data-d="1" data-slot="${k}" data-pnk="${esc(pnk)}" title="Mai multe">+</button></span>`
         : `<a class="btn" href="#/alege/${k}">Schimbă</a>`;
-      return `<tr><td class="cat">${i ? '' : label}</td>
-        <td><div class="sel"><img alt="" src="${esc(safeUrl(p.img))}"><div><a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
+      return `<tr class="slot"><td class="cat">${i ? '' : label}</td>
+        <td class="c-sel"><div class="sel"><img alt="" src="${esc(safeUrl(p.img))}"><div><a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
           <div>${chips(p, k)}${sellerTag(p)}${altexLink(p.name)}</div></div></div></td>
-        <td class="num"><span class="price">${esc(lei(s.cur * q))}</span>${q > 1 ? `<span class="sub">${q} × ${esc(lei(s.cur))}</span>` : ''}${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}${s.prev == null ? '' : `<span class="sub ${s.delta < 0 ? 'down' : 'up'}">${s.delta < 0 ? '▼' : '▲'} ${esc(lei(Math.abs(s.delta)))} (${s.pct.toFixed(1)}%) din ${dfmt(s.since)}</span>`}${sincePick(entry, p, s.cur)}</td>
-        <td class="num nowrap"><span class="sub">minim ${dfmt(s.minDate)}</span>${esc(lei(s.min))}<span class="sub">maxim ${dfmt(s.maxDate)}</span>${esc(lei(s.max))}</td>
-        <td>${chart(p, 120, 36, false)}</td>
-        <td class="num nowrap">${qty} <button data-act="remove" data-slot="${k}" data-pnk="${esc(pnk)}" title="Scoate din build">✕</button></td></tr>`;
+        <td class="num c-price"><span class="price">${esc(lei(s.cur * q))}</span>${q > 1 ? `<span class="sub">${q} × ${esc(lei(s.cur))}</span>` : ''}${s.atMin ? '<span class="sub down">minim istoric</span>' : ''}${s.prev == null ? '' : `<span class="sub ${s.delta < 0 ? 'down' : 'up'}">${s.delta < 0 ? '▼' : '▲'} ${esc(lei(Math.abs(s.delta)))} (${s.pct.toFixed(1)}%) din ${dfmt(s.since)}</span>`}${sincePick(entry, p, s.cur)}</td>
+        <td class="num nowrap c-hist"><span class="sub">minim ${dfmt(s.minDate)}</span>${esc(lei(s.min))}<span class="sub">maxim ${dfmt(s.maxDate)}</span>${esc(lei(s.max))}</td>
+        <td class="c-chart">${chart(p, 120, 36, false)}</td>
+        <td class="num nowrap c-act">${qty} <button data-act="remove" data-slot="${k}" data-pnk="${esc(pnk)}" title="Scoate din build">✕</button></td></tr>`;
     }).join('');
     if (c.multi) html += `<tr class="addmore"><td></td><td colspan="5"><a class="btn" href="#/alege/${k}">+ Mai adaugă ${low(one)}</a></td></tr>`;
     return html;
@@ -382,7 +397,7 @@ function renderBuild() {
       <div class="toolbar"><button data-act="share">Copiază link build</button><button data-act="clear">Golește build-ul</button>
         <label class="check"><input id="b-emag" type="checkbox" ${pref.emagOnly ? 'checked' : ''}> doar oferte eMAG (preț eMAG)</label></div>
     </div><aside>
-      <div class="card"><div class="total-label">Total build (${CATS.filter(([k]) => !CAT[k].optional && lines(k).length).length}/${CATS.filter(([k]) => !CAT[k].optional).length} piese de bază)</div>
+      <div class="card total-card"><div class="total-label">Total build (${CATS.filter(([k]) => !CAT[k].optional && lines(k).length).length}/${CATS.filter(([k]) => !CAT[k].optional).length} piese de bază)</div>
         <div class="total">${esc(lei(total))}</div>
         ${(() => {
           const was = all.reduce((sum, e) => { const w = e.at && (useEmag(e.p) ? e.at.e : e.at.l); return w == null ? sum : sum + w * e.q; }, 0);
@@ -421,6 +436,7 @@ const FACET_SHOWN = 8;   // câte valori arată un filtru înainte de „arată 
 /** mode: 'pick' (alegi pentru build) | 'prices' | 'fav' */
 function renderList({ id, mode, title, items, cat, facets, head }) {
   const st = getState(id);
+  if (current?.id !== id) filtersOpen = false;
   current = { id, mode, items, cat, facets, st, limit: 100 };
   if (mode === 'pick') {
     for (const it of items) {
@@ -444,7 +460,7 @@ function renderList({ id, mode, title, items, cat, facets, head }) {
   }).join('');
 
   $('#view').innerHTML = `${head || ''}
-    <div class="list-grid">
+    <div class="list-grid${filtersOpen ? ' show-filters' : ''}">
       <aside class="filters card">
         <div class="filter-head"><h2>Filtre</h2><button data-act="reset" class="link">resetează</button></div>
         <label class="field">Caută în nume<input id="f-q" type="search" value="${esc(st.q)}" placeholder="ex: 5070 Ti, alb"></label>
@@ -455,9 +471,11 @@ function renderList({ id, mode, title, items, cat, facets, head }) {
         ${mode !== 'fav' ? `<label class="check"><input id="f-fav" type="checkbox" ${st.fav ? 'checked' : ''}> doar favorite ★</label>` : ''}
         ${mode !== 'pick' ? `<label class="check"><input id="f-gone" type="checkbox" ${st.gone ? 'checked' : ''}> și cele dispărute din listă</label>` : ''}
         ${facetHtml}
+        <button class="primary filters-close" data-act="filters" id="f-apply">Arată produsele</button>
       </aside>
       <div>
         <div class="toolbar"><h2>${esc(title)}</h2><span id="summary" class="summary"></span>
+          <button class="filters-toggle" data-act="filters" aria-expanded="${filtersOpen}">Filtre <span id="f-count" class="cnt"></span></button>
           <label class="sort">Sortare <select id="f-sort">
             ${[['price', 'Preț crescător'], ['-price', 'Preț descrescător'], ['drop', 'Cea mai mare scădere (%)'], ['dropabs', 'Cea mai mare scădere (lei)'], ['rise', 'Cea mai mare creștere (%)'], ['riseabs', 'Cea mai mare creștere (lei)'], ['vsmin', 'Cel mai aproape de minimul istoric'], ['name', 'Nume']]
               .map(([v, l]) => `<option value="${v}" ${st.sort === v ? 'selected' : ''}>${l}</option>`).join('')}
@@ -504,6 +522,9 @@ function drawRows() {
     (rows.length ? ` · de la <b>${esc(lei(Math.min(...rows.map(r => r.s.cur))))}</b>` : '') +
     (drops ? ` · <span class="down">${drops} ieftiniri</span>` : '') + (ups ? ` · <span class="up">${ups} scumpiri</span>` : '');
 
+  const nActive = active.reduce((n, [, sel]) => n + sel.size, 0) + (q.length ? 1 : 0) + (!isNaN(pmin) ? 1 : 0) + (!isNaN(pmax) ? 1 : 0) + (st.fav ? 1 : 0);
+  if ($('#f-count')) $('#f-count').textContent = nActive ? `(${nActive})` : '';
+  if ($('#f-apply')) $('#f-apply').textContent = `Arată ${rows.length} ${rows.length === 1 ? 'produs' : 'produse'}`;
   const shown = rows.slice(0, current.limit);
   $('#products tbody').innerHTML = shown.map(({ pnk, p, s, bad, gcat, glabel }) => {
     const c = gcat ?? cat;
@@ -513,17 +534,17 @@ function drawRows() {
     if (mode === 'pick') action = `<button class="primary" data-act="add">${inBuild(cat, pnk) ? (CAT[cat].multi ? 'În build ✓ (+1)' : 'Ales ✓') : 'Adaugă'}</button>`;
     else if (c && CAT[c]) action = `<button data-act="add" data-cat="${c}" title="Pune în build la ${esc(CAT[c].one)}">${inBuild(c, pnk) ? 'în build ✓' : '+ build'}</button>`;
     let html = `<tr class="row${p.listed ? '' : ' gone'}${bad?.length ? ' bad' : ''}" data-pnk="${esc(pnk)}">
-      <td><button class="star${favs.has(pnk) ? ' on' : ''}" data-act="fav" title="Favorite">★</button></td>
-      <td><img loading="lazy" alt="" src="${esc(safeUrl(p.img))}"></td>
-      <td><a class="name" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
+      <td class="c-star"><button class="star${favs.has(pnk) ? ' on' : ''}" data-act="fav" title="Favorite" aria-label="Favorite" aria-pressed="${favs.has(pnk)}">★</button></td>
+      <td class="c-img"><img loading="lazy" alt="" src="${esc(safeUrl(p.img))}"></td>
+      <td class="c-name"><a class="name" href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${esc(p.name)}</a>
         ${s.atMin ? '<span class="badge">minim istoric</span>' : ''}${p.listed ? '' : `<span class="badge off">dispărut din ${dfmt(p.last_seen)}</span>`}
         <div>${glabel ? `<span class="chip cat">${esc(glabel)}</span>` : ''}${chips(p, c)}${sellerTag(p)}${altexLink(p.name)}</div>
         ${bad?.length ? `<div class="reason">${esc(bad.join(' '))}</div>` : ''}</td>
-      <td class="num"><span class="price">${esc(lei(s.cur))}</span>${change}</td>
-      <td class="num">${esc(lei(s.min))}<span class="sub">${dfmt(s.minDate)}</span></td>
-      <td class="num">${esc(lei(s.max))}<span class="sub">${dfmt(s.maxDate)}</span></td>
-      <td>${chart(p, 120, 36, false)}</td>
-      <td class="num">${action}</td></tr>`;
+      <td class="num c-price"><span class="price">${esc(lei(s.cur))}</span>${change}</td>
+      <td class="num c-min" data-label="Minim">${esc(lei(s.min))}<span class="sub">${dfmt(s.minDate)}</span></td>
+      <td class="num c-max" data-label="Maxim">${esc(lei(s.max))}<span class="sub">${dfmt(s.maxDate)}</span></td>
+      <td class="c-chart">${chart(p, 120, 36, false)}</td>
+      <td class="num c-act">${action}</td></tr>`;
     if (open.has(pnk)) html += detailRow(p, 8);
     return html;
   }).join('') || `<tr><td colspan="8" class="empty">${
@@ -554,6 +575,8 @@ function renderPrices(key) {
     id: 'prices-' + g.key, mode: 'prices', cat: g.cat, items: entries(g), facets: facetsFor(g.cat),
     title: g.label, head,
   });
+  const cats = $('.page-head.cats'), on = cats?.querySelector('.pill.active');
+  if (on) cats.scrollLeft = on.offsetLeft - cats.offsetLeft - (cats.clientWidth - on.offsetWidth) / 2;
 }
 
 function renderFavs() {
@@ -907,6 +930,13 @@ function onClick(e) {
       store.set('emag-pref', pref);
       saveBuild(); go('#/build');
     }
+  }
+  else if (act === 'filters') {
+    filtersOpen = !filtersOpen;
+    const grid = $('.list-grid');
+    grid.classList.toggle('show-filters', filtersOpen);
+    $('.filters-toggle').setAttribute('aria-expanded', filtersOpen);
+    (filtersOpen ? grid : $('.toolbar')).scrollIntoView({ block: 'start' });
   }
   else if (act === 'reset') { listState[current.id] = {}; store.set('emag-filters', listState); route(); }
   else if (act === 'facet-more') {
