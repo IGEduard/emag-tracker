@@ -212,6 +212,7 @@
  "DSMBT72BM": {"Capacitate":"320 GB"},
  "DSMTT72BM": {"Capacitate":"2 TB"},
  "DSN0Y93BM": {"Capacitate":"3 TB","Viteza de rotatie (rpm)":"5400 rpm","Buffer":"64 MB","Interfata":"SATA III","Format":"3.5 inch","Greutate":"690 g"},
+ "DSQJPK2BM": {"Capacitate":"8 TB","Viteza de rotatie (rpm)":"5640 rpm","Buffer":"256 MB","Interfata":"SATA III","Dimensiuni (W x D x H)":"147 x 101,6 x 26,1 mm","Format":"3.5 \"","Greutate":"715 g"},
  "DSVDT72BM": {"Capacitate":"2 TB"},
  "DSWVFK2BM": {"Capacitate":"4 TB"},
  "DSWYT72BM": {"Capacitate":"5 TB"},
