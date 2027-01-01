@@ -229,6 +229,7 @@
  "DVP6T5YBM": {"Capacitate":"24 TB"},
  "DVPPJ5YBM": {"Capacitate":"2 TB","Viteza de rotatie (rpm)":"5400 rpm","Buffer":"128 MB","Interfata":"SATA III","Dimensiuni (W x D x H)":"147 x 101.85 x 26.1 mm","Format":"3.5 inch","Rata de transfer SATA":"6000 MB/s"},
  "DVQ7WF3BM": {"Capacitate":"500 GB","Viteza de rotatie (rpm)":"7200 rpm","Interfata":"SATA III"},
+ "DVQJPK2BM": {"Capacitate":"12 TB","Viteza de rotatie (rpm)":"7200 rpm","Buffer":"512 MB","Interfata":"SATA III","Dimensiuni (W x D x H)":"147 x 101.6 x 26.1 mm","Format":"3.5 inch","Greutate":"750 g"},
  "DW37T72BM": {"Capacitate":"1 TB"},
  "DWC5MH3BM": {"Capacitate":"10 TB","Viteza de rotatie (rpm)":"7200 rpm","Interfata":"SATA III"},
  "DWDT6BYBM": {"Capacitate":"10 TB","Viteza de rotatie (rpm)":"7200 rpm","Interfata":"SATA III","Dimensiuni (W x D x H)":"101.85 x 146.9 x 26.11 mm","Format":"3.5","Greutate":"690 g"},
