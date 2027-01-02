@@ -1,5 +1,5 @@
 {
- "generated": "2027-01-01 08:34",
+ "generated": "2027-01-02 09:35",
  "emag_only": true,
  "searches": [
   {
@@ -7,8 +7,8 @@
    "name": "Plăci video",
    "category": "gpu",
    "url": "https://www.emag.ro/placi_video/stoc/c",
-   "updated": "2027-01-01 08:28",
-   "count": 122,
+   "updated": "2027-01-02 09:34",
+   "count": 121,
    "complete": true
   },
   {
@@ -16,7 +16,7 @@
    "name": "Procesoare",
    "category": "cpu",
    "url": "https://www.emag.ro/procesoare/stoc/c",
-   "updated": "2027-01-01 08:29",
+   "updated": "2027-01-02 09:34",
    "count": 56,
    "complete": true
   },
@@ -25,8 +25,8 @@
    "name": "Plăci de bază",
    "category": "motherboard",
    "url": "https://www.emag.ro/placi_baza/stoc/c",
-   "updated": "2027-01-01 08:29",
-   "count": 268,
+   "updated": "2027-01-02 09:34",
+   "count": 265,
    "complete": false
   },
   {
@@ -34,8 +34,8 @@
    "name": "Memorii RAM",
    "category": "ram",
    "url": "https://www.emag.ro/memorii/stoc/c",
-   "updated": "2027-01-01 08:29",
-   "count": 139,
+   "updated": "2027-01-02 09:35",
+   "count": 138,
    "complete": true
   },
   {
@@ -43,8 +43,8 @@
    "name": "SSD-uri",
    "category": "storage",
    "url": "https://www.emag.ro/solid-state_drive_ssd_/stoc/c",
-   "updated": "2027-01-01 08:30",
-   "count": 62,
+   "updated": "2027-01-02 09:35",
+   "count": 83,
    "complete": true
   },
   {
